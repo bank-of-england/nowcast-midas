@@ -147,9 +147,26 @@ model = MidasCombo(
 model.fit(target=target, regressors=regressors)
 ```
 
-`horizons` is a **count**, not an index. `horizons=3` fits a separate
-model for $h \in \{0,1,2\}$ — i.e. the 1qa, 2qa, 3qa direct
-forecasts.
+`horizons` is a **count**, not an index. `horizons=3` requests the
+first three quarters after the last observed target, reported with
+application horizons `0`, `1`, and `2`.
+
+Each indicator uses the internal direct horizon needed to reach that
+common target quarter from its latest finite observation. For a Q3
+estimate, an indicator ending in June uses `h=1`, one ending in September
+uses `h=0`, and one ending in October uses `h=-1`. No special option is
+needed: October data is used rather than discarded or returned as NaN
+solely because it belongs to Q4.
+
+Negative horizons use the same alignment throughout historical estimation.
+For example, with three monthly lags and October as the latest observation,
+Q3 is paired with October, September, and August in each historical year.
+Incomplete windows are excluded. Target dummies and negative-horizon AR
+terms stay attached to the target quarter, avoiding use of the target as
+its own predictor. OLS and MultiMIDAS leaves support negative horizons too.
+
+This is a Q3 estimate using October information, not a forecast made in
+September. Historical backtests must use the data available at each vintage.
 
 Internally `fit()` runs three stages:
 
@@ -175,6 +192,15 @@ Internally `fit()` runs three stages:
 | `combo_weights_`        | `dict[name][h] -> dict[src, ndarray]`  | time-varying combination weights              |
 | `fits_df_`              | `DataFrame` — `spec, date, horizon, value` | long-format in-sample fitted values       |
 | `weights_df_`           | `DataFrame` — `spec, source, horizon, value` | long-format combination weights         |
+
+`fits_df_` uses the same application horizons as `forecasts_df_`: `0` is
+the fitted history for the first requested forecast, `1` for the second,
+and so on. Only requested steps are included, for all leaf estimator types
+and combinations. Internal leaf fit objects and `fitted_` retain their
+direct horizon keys. Use `leaf_forecast_horizons_[name][step]` to find the
+internal leaf horizon corresponding to a public step. For example, an
+October indicator's internal horizons `-1` and `0` are displayed as `0`
+and `1` when forecasting Q3 and Q4. Dates and fitted values are unchanged.
 
 ```python
 model.summary(horizon=0)  # prints and returns the text
@@ -202,7 +228,8 @@ forecasts = model.forecast()
 * `date` — forecast target date. `horizon=0` → $y_{T+1}$,
   `horizon=1` → $y_{T+2}$, etc.
 * `spec` — indicator or combo name.
-* Step $s$ uses the horizon-$s$ model. This alignment needs no future
+* Step $s$ selects each leaf's direct horizon using
+    `leaf_forecast_horizons_[name][s]`. This alignment needs no future
     regressor values, so the pipeline fills every step by construction. A
     spec still returns `NaN` when its inputs are missing at the ragged edge.
 
