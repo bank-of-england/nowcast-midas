@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from nowcast_midas import MIDAS, OLS, MultiMIDAS
@@ -88,14 +89,55 @@ def test_standalone_shifts_are_offsets_from_the_regressor_quarter(
     reg = regressors.loc[regressors["variable"] == variable]
     with pytest.raises(TypeError, match="unexpected keyword argument 'horizons'"):
         model_type(horizons=[0, 2], **kwargs)
-    model = model_type(shifts=[0, 2], **kwargs).fit(target, reg)
+    model = model_type(shifts=[-1, 0, 2], **kwargs).fit(target, reg)
 
     fc = model.forecast(reg)
     origin = reg["date"].max().to_period("Q")
     assert list(zip(fc["shift"], fc["date"].dt.to_period("Q"))) == [
+        (-1, origin - 1),
         (0, origin),
         (2, origin + 2),
     ]
     for frame in (model.fits_df_, fc, model.forecast_decomp(reg)):
-        assert set(frame["shift"]) == {0, 2}
+        assert set(frame["shift"]) == {-1, 0, 2}
         assert "horizon" not in frame.columns
+
+
+@pytest.mark.parametrize(
+    ("model_type", "kwargs"),
+    [(MIDAS, {}), (OLS, {}), (MultiMIDAS, {"variables": ["x"]})],
+)
+def test_leading_indicator_keeps_dummies_and_own_lags_on_target_dates(
+    model_type, kwargs
+):
+    target, reg, _ = sample_combo_data(
+        n_quarters=40,
+        n_lags=1,
+        monthly_vars=["x"],
+        quarterly_vars=[],
+        outlier_date=None,
+    )
+    quarterly = reg.loc[reg["date"].dt.is_quarter_end]
+    x = quarterly["value"].to_numpy()[-len(target) :]
+    y = target["value"].to_numpy(copy=True)
+    for t in range(1, len(y) - 2):
+        y[t] = 1 + 2 * x[t + 2] + 0.4 * y[t - 1] + 5 * (t == 8)
+    target["value"] = y
+    if model_type is OLS:
+        reg = quarterly
+    model = model_type(
+        n_lags=1,
+        shifts=[-2],
+        n_ar_lags=1,
+        dummy_periods=[target["date"].iloc[8]],
+        **kwargs,
+    ).fit(target, reg)
+
+    fit = model.fits_[-2]
+    np.testing.assert_array_equal(fit.dates, target["date"].iloc[1:-2])
+    np.testing.assert_allclose(fit.phi, [0.4])
+    np.testing.assert_allclose(fit.gamma, [5.0])
+    fc = model.forecast(reg).iloc[0]
+    assert fc["date"] == target["date"].iloc[-3]
+    assert fc["value"] == pytest.approx(y[-3])
+    assert model.forecast_decomp(reg)["contribution"].sum() == pytest.approx(y[-3])

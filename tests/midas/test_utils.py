@@ -44,9 +44,10 @@ def test_sample_data_seed_changes_values_not_dates():
     assert not np.allclose(a_t["value"], b_t["value"])
 
 
-def test_sample_data_shift_out_of_range_raises():
+@pytest.mark.parametrize("shift", [-40, 999])
+def test_sample_data_shift_out_of_range_raises(shift):
     with pytest.raises(ValueError, match="shift must be in"):
-        sample_data(n_obs=40, seed=0, shift=999)
+        sample_data(n_obs=40, seed=0, shift=shift)
 
 
 def test_sample_data_negative_ar_lags_raises():
@@ -124,6 +125,7 @@ def test_sample_combo_data_outlier_outside_sample_raises():
         sample_combo_data(n_quarters=20, seed=0, outlier_date="1990-06-30")
 
 
-def test_sample_combo_data_shift_out_of_range_raises():
+@pytest.mark.parametrize("shift", [-20, 999])
+def test_sample_combo_data_shift_out_of_range_raises(shift):
     with pytest.raises(ValueError, match="shift must be in"):
-        sample_combo_data(n_quarters=20, seed=0, shift=999)
+        sample_combo_data(n_quarters=20, seed=0, shift=shift)

@@ -154,10 +154,12 @@ of quarters from its latest finite regressor to the requested target quarter.
 Internally `fit()` runs three stages:
 
 1. **MIDAS stage** — one `MIDAS` instance per `MidasSpec` is fitted on
-   all required shifts at once. Insufficient-data variables emit a
-   `RuntimeWarning` and produce all-NaN fitted values, but do not
-   abort the pipeline.
-2. **OLS stage** — same for each `OLSSpec`.
+   all required shifts. If a shift has no usable training pairs or too
+   few observations for its estimator, the leaf emits a
+   `RuntimeWarning` and returns `NaN` for that step. Its other shifts
+   remain available.
+2. **OLS and joint MIDAS stages** — the same rule applies to `OLSSpec`
+   and `MultiMidasSpec` leaves.
 3. **Combo stage** — every `ComboSpec` node, at every horizon,
    computes its time-varying weights from in-sample residuals of its
    sources and stores the combined fitted vector.
@@ -206,7 +208,8 @@ forecasts = model.forecast()
 * `spec` — indicator or combo name.
 * At the same horizon, different leaves can use different shifts. For
   example, if the first forecast targets Q2, an indicator last observed in
-  Q2 uses shift 0 and one last observed in Q1 uses shift 1. A leaf returns
+  Q2 uses shift 0, one last observed in Q1 uses shift 1, and one already
+  available for Q3 uses shift -1. A leaf returns
   `NaN` if it lacks the required data or fitted shift.
 
 After `forecast()`, the full in-sample + OOS series is available as

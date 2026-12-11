@@ -14,7 +14,7 @@ $y_{t+h}$ on a single high-frequency indicator $x_{t,j}$
 $$
 y_{t+h} \;=\; \alpha_h \;+\; \beta_h \sum_{j=0}^{K-1} w_h(j;\theta_h)\, x_{t,j}
    \;+\; \mathbf{d}_{t+h}^{\!\top}\gamma_h
-   \;+\; \sum_{k=1}^{p} \phi_{h,k}\, y_{t+h-k}
+   \;+\; \sum_{k=1}^{p} \phi_{h,k}\, y_{\min(t,t+h)-k}
    \;+\; \varepsilon_{t+h}.
 $$
 
@@ -66,8 +66,8 @@ model = MIDAS(
 ```
 
 !!! note "Model shift vs. forecast horizon"
-    `shifts=[0, 1]` fits two models: one pairs `X[t]` with `y[t]`, the
-    other with `y[t+1]`. `MidasCombo(horizons=2)` requests the next two
+    `shifts=[-1, 0, 1]` pairs `X[t]` with `y[t-1]`, `y[t]`, and `y[t+1]`
+    in three separate models. `MidasCombo(horizons=2)` requests the next two
     target quarters. Which shift supplies each step depends on the latest
     indicator release.
 
@@ -105,12 +105,10 @@ for full definitions.
 ### Autoregressive lags (`n_ar_lags`)
 
 Setting `n_ar_lags=p` appends $p$ lags of the dependent variable
-$y_{t+h-1},\dots,y_{t+h-p}$ to the regressor block. The coefficients
+from before the earlier of the indicator and target quarters. The coefficients
 $\phi_{h,k}$ are estimated **jointly** with the MIDAS parameters
 (closed-form OLS for `almon`/`unrestricted`, NLS otherwise) and
-available as `fit.phi`. At forecast time the model automatically picks
-up the most recent $p$ target values strictly before the latest available
-regressor date $T_X$.
+available as `fit.phi`.
 
 ### Outlier dummies (`dummy_periods`)
 
@@ -126,9 +124,9 @@ $y_{t+h}$, not with $X_t$).
 model.fit(target, regressors)
 ```
 
-For each $h$ in `shifts`, `fit()` independently estimates a model on
-the pair $(y[h:],\, X[:T-h])$ — i.e. the direct $h$-step alignment
-$y_{t+h} \sim X_t$. Each fit is stored in `model.fits_`:
+For each $h$ in `shifts`, `fit()` pairs $X_t$ with $y_{t+h}$ wherever
+both rows fall within the training sample. For example, shift -1 pairs
+`X[1:]` with `y[:-1]`. Each fit is stored in `model.fits_`:
 
 ```python
 model.fits_[0]  # y[t]   ~ X[t]
@@ -185,13 +183,14 @@ Mechanics:
   $T+s+1$. The shift required from this indicator is $h=(T+s+1)-T_X$.
 * If the model uses dummies, the dummy row is built at the
   **forecast target date** (consistent with the in-sample alignment).
-* If the model uses AR lags, the $p$ most recent target values at
-  dates strictly **before** the latest available regressor date are pulled from the training
-  target and used as $y_{t-1}, \dots, y_{t-p}$.
+* For negative shifts, AR lags use the $p$ quarters immediately before
+  the forecast target. If a required target value is unavailable, the
+  forecast is `NaN`. For zero and positive shifts, the model uses the
+  $p$ most recent training target values.
 
-To get a true OOS forecast at $h=0$ the regressors must extend
-**beyond** the training period; for $h>0$ the model already embeds the
-lead, so a forecast is OOS even with training-period regressors.
+A forecast is out of sample when $T_X+h$ falls after the last training
+target. For example, with $h=-1$ and the last target in Q1, a Q2
+nowcast uses an indicator already available for Q3.
 
 ### Long-format outputs
 

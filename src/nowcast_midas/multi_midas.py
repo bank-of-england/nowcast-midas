@@ -19,6 +19,11 @@ from .utils import (
     _build_dummy_matrix,
     _build_lag_matrix,
     _build_quarterly_lag_matrix,
+    _fit_shifts,
+    _forecast_ar_lags,
+    _require_fit_observations,
+    _shifted_fit_rows,
+    _validate_shifts,
 )
 
 __all__ = ["FittedMultiMidas", "MultiMIDAS", "VariableFit"]
@@ -104,7 +109,7 @@ class MultiMIDAS:
         Shared estimator override.  ``None`` (default) chooses
         automatically per variable based on method.
     shifts : list[int] | None
-        Target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
+        Signed target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
     start_lag : int
         Shared starting lag index (default 0).
     n_ar_lags : int
@@ -200,15 +205,7 @@ class MultiMIDAS:
         # Use joint OLS when every monthly variable supports it.
         self._use_ols = all(spec.estimator == "ols" for spec in self.monthly_specs)
 
-        if shifts is not None:
-            if not isinstance(shifts, list) or not all(
-                isinstance(shift, int) for shift in shifts
-            ):
-                raise ValueError("shifts must be a list of integers.")
-            if any(shift < 0 for shift in shifts):
-                raise ValueError("shifts must be non-negative integers.")
-
-        self.shifts = shifts if shifts is not None else [0]
+        self.shifts = _validate_shifts(shifts)
         self.n_ar_lags = n_ar_lags
         self.dummy_periods = dummy_periods
 
@@ -230,6 +227,9 @@ class MultiMIDAS:
     def fit(self, target: pd.DataFrame, regressors: pd.DataFrame) -> MultiMIDAS:
         """Fit the multi-regressor MIDAS model.
 
+        Missing required columns, absent variables, or insufficient
+        observations for any requested shift raise `ValueError`.
+
         Parameters
         ----------
         target : pd.DataFrame
@@ -242,13 +242,12 @@ class MultiMIDAS:
         Returns
         -------
         self : MultiMIDAS
-
-        Raises
-        ------
-        ValueError
-            If either input is missing required columns, a variable is
-            absent, or no valid observations are available.
         """
+        return self._fit(target, regressors, allow_partial=False)
+
+    def _fit(
+        self, target: pd.DataFrame, regressors: pd.DataFrame, *, allow_partial: bool
+    ) -> MultiMIDAS:
         if not {"date", "value"}.issubset(target.columns):
             raise ValueError("target must have 'date' and 'value' columns.")
         if not {"date", "variable", "value"}.issubset(regressors.columns):
@@ -296,46 +295,36 @@ class MultiMIDAS:
         Y_ar = _build_ar_lag_matrix(y, self.n_ar_lags)
 
         # Keep rows with finite lags for every variable.
-        valid = np.isfinite(y)
+        x_valid = np.ones(T, dtype=bool)
         for X_k in X_list:
-            valid &= np.all(np.isfinite(X_k), axis=1)
+            x_valid &= np.all(np.isfinite(X_k), axis=1)
         for Z_k in Z_list:
-            valid &= np.all(np.isfinite(Z_k), axis=1)
-        if self.n_ar_lags > 0:
-            valid &= np.all(np.isfinite(Y_ar), axis=1)
-        self.valid_mask_ = valid
+            x_valid &= np.all(np.isfinite(Z_k), axis=1)
+        y_valid = np.isfinite(y)
+        ar_valid = y_valid & np.all(np.isfinite(Y_ar), axis=1)
+        self.valid_mask_ = x_valid & ar_valid
 
-        max_shift = max(self.shifts)
-        if any(
-            shift >= T or not (valid[: T - shift] & np.isfinite(y[shift:])).any()
-            for shift in self.shifts
-        ):
-            raise ValueError(
-                f"Maximum shift {max_shift} exceeds valid observations "
-                f"{int(valid.sum())}."
-            )
-
-        self.fits_ = {}
-        for shift in self.shifts:
+        def fit_one(shift: int) -> FittedMultiMidas:
             # Pair origin X[t] with target y[t+h]. Apply the complete-case
             # mask after shifting so the calendar alignment remains intact.
-            origin_valid = valid[: T - shift] & np.isfinite(y[shift:])
-            X_h = [X_k[: T - shift][origin_valid] for X_k in X_list]
-            Z_h = [Z_k[: T - shift][origin_valid] for Z_k in Z_list]
-            y_h = y[shift:][origin_valid]
-            D_h = D[shift:][origin_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - shift][origin_valid]
-            dates_h = target_dates_np[shift:][origin_valid]
-            fit = self._fit_single_shift(y_h, X_h, Z_h, D_h, Y_ar_h)
+            origin, dest, ar = _shifted_fit_rows(shift, x_valid, y_valid, ar_valid)
+            X_h = [X_k[origin] for X_k in X_list]
+            Z_h = [Z_k[origin] for Z_k in Z_list]
+            D_h = D[dest] if D is not None else None
+            dates_h = target_dates_np[dest]
+            fit = self._fit_single_shift(y[dest], X_h, Z_h, D_h, Y_ar[ar])
             fit.dates = dates_h
-            self.fits_[shift] = fit
+            return fit
 
         # Store fitted values in long format (date, shift, value).
+        self.fits_ = {}
         all_dates = []
         all_shifts = []
         all_values = []
-        for shift in self.shifts:
-            fit = self.fits_[shift]
+        for shift, fit in _fit_shifts(
+            self.shifts, fit_one, allow_partial=allow_partial
+        ):
+            self.fits_[shift] = fit
             all_dates.extend(fit.dates)
             all_shifts.extend([shift] * len(fit.dates))
             all_values.extend(fit.fitted_values)
@@ -535,6 +524,7 @@ class MultiMIDAS:
         init.extend([0.0] * n_dummies)
         init.extend([0.0] * n_ar)
 
+        _require_fit_observations(T, len(init))
         result = least_squares(
             residuals_np,
             np.array(init),
@@ -651,16 +641,6 @@ class MultiMIDAS:
                 spec.start_lag,
             )
 
-        # Build the autoregressive predictors.
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            y_ar = (
-                past[-self.n_ar_lags :][::-1]
-                if len(past) >= self.n_ar_lags
-                else np.full(self.n_ar_lags, np.nan)
-            )
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
@@ -691,6 +671,9 @@ class MultiMIDAS:
                 fc_val += float(d_row[0] @ fit.gamma)
 
             if len(fit.phi) > 0:
+                y_ar = _forecast_ar_lags(
+                    self.target_, self.n_ar_lags, shift, base_period + shift
+                )
                 if np.any(~np.isfinite(y_ar)):
                     complete = False
                 else:
@@ -780,16 +763,6 @@ class MultiMIDAS:
                 spec.start_lag,
             )
 
-        # AR predictors (mirror forecast()).
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            y_ar = (
-                past[-self.n_ar_lags :][::-1]
-                if len(past) >= self.n_ar_lags
-                else np.full(self.n_ar_lags, np.nan)
-            )
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
@@ -801,6 +774,9 @@ class MultiMIDAS:
             ) or any(
                 np.any(~np.isfinite(z_rows[spec.variable]))
                 for spec in self.quarterly_specs
+            )
+            y_ar = _forecast_ar_lags(
+                self.target_, self.n_ar_lags, shift, base_period + shift
             )
             if len(fit.phi) > 0:
                 incomplete = incomplete or np.any(~np.isfinite(y_ar))

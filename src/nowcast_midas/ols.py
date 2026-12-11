@@ -12,6 +12,11 @@ from .utils import (
     _build_ar_lag_matrix,
     _build_dummy_matrix,
     _build_quarterly_lag_matrix,
+    _fit_shifts,
+    _forecast_ar_lags,
+    _require_fit_observations,
+    _shifted_fit_rows,
+    _validate_shifts,
 )
 
 __all__ = ["OLS", "FittedOLS"]
@@ -79,12 +84,12 @@ class OLS:
     start_lag : int
         Index of the first lag to include (default 0).
     shifts : list[int] | None
-        Target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
+        Signed target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
     n_ar_lags : int
         Number of autoregressive lags of the dependent variable to include
         (default 0 = no AR terms).  When > 0, the model becomes
         ``y[t+h] = alpha + X[t] @ coef + D[t+h] @ gamma
-        + sum_{k=1..p} phi_k * y[t+h-k] + eps`` with ``p = n_ar_lags``.
+        + sum_{k=1..p} phi_k * y[min(t,t+h)-k] + eps`` with ``p = n_ar_lags``.
     dummy_periods : list[pd.Timestamp] | None
         Optional outlier-dummy quarters.
 
@@ -107,17 +112,9 @@ class OLS:
         if n_ar_lags < 0:
             raise ValueError("n_ar_lags must be >= 0")
 
-        if shifts is not None:
-            if not isinstance(shifts, list) or not all(
-                isinstance(shift, int) for shift in shifts
-            ):
-                raise ValueError("shifts must be a list of integers.")
-            if any(shift < 0 for shift in shifts):
-                raise ValueError("shifts must be non-negative integers.")
-
         self.n_lags = n_lags
         self.start_lag = start_lag
-        self.shifts = shifts if shifts is not None else [0]
+        self.shifts = _validate_shifts(shifts)
         self.n_ar_lags = n_ar_lags
         self.dummy_periods = dummy_periods
 
@@ -133,6 +130,9 @@ class OLS:
     def fit(self, target: pd.DataFrame, regressors: pd.DataFrame) -> OLS:
         """Fit the OLS model from target and quarterly regressor frames.
 
+        Missing required columns, missing target values, or an unsupported
+        shift raise `ValueError`.
+
         Parameters
         ----------
         target : pd.DataFrame
@@ -144,13 +144,12 @@ class OLS:
         Returns
         -------
         self : OLS
-
-        Raises
-        ------
-        ValueError
-            If either input has invalid columns, missing target values, or
-            an unsupported shift.
         """
+        return self._fit(target, regressors, allow_partial=False)
+
+    def _fit(
+        self, target: pd.DataFrame, regressors: pd.DataFrame, *, allow_partial: bool
+    ) -> OLS:
         if not {"date", "value"}.issubset(target.columns):
             raise ValueError("target DataFrame must have 'date' and 'value' columns.")
         if not {"date", "value"}.issubset(regressors.columns):
@@ -189,46 +188,34 @@ class OLS:
         # Keep rows with finite target, lag, dummy, and own-lag values. Keep
         # this mask aligned with the full target so direct shifts retain
         # their original calendar pairing.
-        valid = np.isfinite(y) & np.all(np.isfinite(X), axis=1)
+        x_valid = np.all(np.isfinite(X), axis=1)
+        y_valid = np.isfinite(y)
         if D is not None:
-            valid &= np.all(np.isfinite(D), axis=1)
-        if self.n_ar_lags > 0:
-            valid &= np.all(np.isfinite(Y_ar), axis=1)
-        self.valid_mask_ = valid
+            y_valid &= np.all(np.isfinite(D), axis=1)
+        ar_valid = y_valid & np.all(np.isfinite(Y_ar), axis=1)
+        self.valid_mask_ = x_valid & ar_valid
 
-        T = len(y)
-        max_shift = max(self.shifts)
-        if any(
-            shift >= T or not (valid[: T - shift] & np.isfinite(y[shift:])).any()
-            for shift in self.shifts
-        ):
-            raise ValueError(
-                f"Maximum shift {max_shift} exceeds valid observations "
-                f"{int(valid.sum())}."
+        def fit_one(shift: int) -> FittedOLS:
+            origin, dest, ar = _shifted_fit_rows(shift, x_valid, y_valid, ar_valid)
+            D_h = D[dest] if D is not None else None
+            dates_h = target_dates_np[dest]
+            fit = self._fit_single_shift(y[dest], X[origin], D_h, Y_ar[ar])
+            fit.dates = dates_h
+            fit.fitted_values = pd.Series(
+                fit.fitted_values, index=pd.DatetimeIndex(dates_h)
             )
+            return fit
 
         self.fits_ = {}
         all_dates = []
         all_shifts = []
         all_values = []
-
-        for shift in self.shifts:
-            origin_valid = valid[: T - shift] & np.isfinite(y[shift:])
-            X_h = X[: T - shift][origin_valid]
-            y_h = y[shift:][origin_valid]
-            D_h = D[shift:][origin_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - shift][origin_valid]
-            dates_h = target_dates_np[shift:][origin_valid]
-            fit = self._fit_single_shift(y_h, X_h, D_h, Y_ar_h)
-            fit.dates = dates_h
-            fit.fitted_values = pd.Series(
-                fit.fitted_values, index=pd.DatetimeIndex(dates_h)
-            )
+        for shift, fit in _fit_shifts(
+            self.shifts, fit_one, allow_partial=allow_partial
+        ):
             self.fits_[shift] = fit
-
-            # Accumulate arrays for long-format DataFrame
-            all_dates.extend(dates_h)
-            all_shifts.extend([shift] * len(dates_h))
+            all_dates.extend(fit.dates)
+            all_shifts.extend([shift] * fit.nobs)
             all_values.extend(fit.fitted_values.values)
 
         # Create long-format DataFrame once
@@ -266,11 +253,7 @@ class OLS:
             cols.append(Y_ar)
         A = np.concatenate(cols, axis=1)
 
-        n_free = A.shape[1]
-        if T < n_free:
-            raise ValueError(
-                f"Insufficient observations ({T}) for {n_free} parameters."
-            )
+        _require_fit_observations(T, A.shape[1])
 
         beta_hat, *_ = np.linalg.lstsq(A, y, rcond=None)
         fitted_values = A @ beta_hat
@@ -337,14 +320,6 @@ class OLS:
             x_date, regressors_forecast, self.n_lags, self.start_lag
         )
 
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            if len(past) >= self.n_ar_lags:
-                y_ar = past[-self.n_ar_lags :][::-1]
-            else:
-                y_ar = np.full(self.n_ar_lags, np.nan)
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
@@ -359,6 +334,9 @@ class OLS:
                     )
                     forecast_val += float(d_row[0] @ fit.gamma)
                 if len(fit.phi) > 0:
+                    y_ar = _forecast_ar_lags(
+                        self.target_, self.n_ar_lags, shift, base_period + shift
+                    )
                     if np.any(~np.isfinite(y_ar)):
                         forecast_val = np.nan
                     else:
@@ -431,15 +409,6 @@ class OLS:
             x_date, regressors_forecast, self.n_lags, self.start_lag
         )
 
-        # AR predictors (mirror forecast()).
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            if len(past) >= self.n_ar_lags:
-                y_ar = past[-self.n_ar_lags :][::-1]
-            else:
-                y_ar = np.full(self.n_ar_lags, np.nan)
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
@@ -449,6 +418,9 @@ class OLS:
             # this shift; emit no decomposition rows for it.
             if not _fit_parameters_are_finite(fit) or np.any(~np.isfinite(x_row)):
                 continue
+            y_ar = _forecast_ar_lags(
+                self.target_, self.n_ar_lags, shift, base_period + shift
+            )
             if len(fit.phi) > 0 and np.any(~np.isfinite(y_ar)):
                 continue
 

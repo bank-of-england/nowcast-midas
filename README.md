@@ -85,8 +85,8 @@ model.summary(horizon=0)  # prints and returns the text
 
 `horizon` is a zero-based **forecast step**: horizon 0 is the first quarter
 after the last observed target. A **shift** counts quarters from an indicator
-to the target it predicts. At horizon 0, an indicator already in the target
-quarter uses shift 0; one last observed a quarter earlier uses shift 1.
+to the target it predicts. For a Q2 nowcast, an indicator last observed in
+Q1 uses shift 1, one in Q2 uses shift 0, and one already available for Q3 uses shift -1.
 Standalone `MIDAS`, `OLS`, and `MultiMIDAS` take `shifts=[...]` and report
 `shift` in their fit, forecast, and decomposition tables.
 

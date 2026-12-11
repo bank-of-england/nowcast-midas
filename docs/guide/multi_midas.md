@@ -15,7 +15,7 @@ y_{t+h} \;=\; \alpha
    \;+\; \sum_{k=1}^{K} \beta_k \sum_{j=0}^{L_k-1} w_k(j;\theta_k)\, X_{k,t,j}
    \;+\; \sum_{\ell=1}^{Q} \sum_{m=0}^{M_\ell-1} \delta_{\ell,m}\, Z_{\ell,t-m}
    \;+\; \mathbf{d}_{t+h}^{\!\top}\gamma
-   \;+\; \sum_{p=1}^{P} \phi_p\, y_{t+h-p}
+   \;+\; \sum_{p=1}^{P} \phi_p\, y_{\min(t,t+h)-p}
    \;+\; \varepsilon_{t+h}
 $$
 

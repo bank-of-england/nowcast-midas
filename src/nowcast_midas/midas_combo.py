@@ -357,14 +357,13 @@ class MidasCombo(_ComboPlots):
                     continue
                 target_period = last_target_period + step + 1
                 shift = target_period.ordinal - latest_period.ordinal
-                required.append(shift if shift >= 0 else None)
+                required.append(shift)
             forecast_shifts[name] = required
             finite = [shift for shift in required if shift is not None]
-            max_shift = min(
-                max(finite, default=0),
-                max(len(self.target_) - 1, 0),
-            )
-            model_shifts[name] = list(range(max_shift + 1))
+            limit = len(self.target_) - 1
+            min_shift = max(min([0, *finite]), -limit)
+            max_shift = min(max([0, *finite]), limit)
+            model_shifts[name] = list(range(min_shift, max_shift + 1))
 
         return model_shifts, forecast_shifts
 
@@ -395,10 +394,9 @@ class MidasCombo(_ComboPlots):
         latest_period = self._latest_period(self.leaf_variables_[name], regressors)
         if latest_period is None:
             return None
-        shift = (
+        return (
             pd.Timestamp(forecast_date).to_period("Q").ordinal - latest_period.ordinal
         )
-        return shift if shift >= 0 else None
 
     def _source_fit_key(self, source: str, step: int) -> int | None:
         """Leaf fits are keyed by shift; combination fits are keyed by step."""
@@ -930,9 +928,9 @@ class MidasCombo(_ComboPlots):
             )
 
             try:
-                model.fit(target_df, regressor_df)
+                model._fit(target_df, regressor_df, allow_partial=True)
 
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
 
                 if (
                     spec.minimum_sample_size is not None
@@ -1003,9 +1001,9 @@ class MidasCombo(_ComboPlots):
             )
 
             try:
-                model.fit(target_df, regressor_df)
+                model._fit(target_df, regressor_df, allow_partial=True)
 
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
 
                 if (
                     spec.minimum_sample_size is not None
@@ -1087,9 +1085,9 @@ class MidasCombo(_ComboPlots):
             )
 
             try:
-                model.fit(target_df, regressor_df)
+                model._fit(target_df, regressor_df, allow_partial=True)
 
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
 
                 if (
                     spec.minimum_sample_size is not None
@@ -1109,7 +1107,6 @@ class MidasCombo(_ComboPlots):
                     self.fitted_[spec.name][shift] = np.full(T, np.nan)
                 continue
 
-            valid_indices = np.where(model.valid_mask_)[0]
             self.multi_midas_instances_[spec.name] = model
             self.fits_df_ = pd.concat(
                 [self.fits_df_, self._leaf_fits_by_step(spec.name, model.fits_df_)],
@@ -1119,11 +1116,10 @@ class MidasCombo(_ComboPlots):
             for shift, fit in model.fits_.items():
                 self.multi_midas_models_[spec.name][shift] = fit
 
-                fitted = np.full(T, np.nan)
-                n_fit = len(fit.fitted_values)
-                target_indices = valid_indices[:n_fit] + shift
-                fitted[target_indices] = fit.fitted_values
-                self.fitted_[spec.name][shift] = fitted
+                fitted = pd.Series(fit.fitted_values, index=fit.dates)
+                self.fitted_[spec.name][shift] = fitted.reindex(
+                    self.target_.index
+                ).to_numpy()
 
     def _fit_combo(self, spec: ComboSpec, horizon: int) -> None:
         source_names = list(spec.source_names)

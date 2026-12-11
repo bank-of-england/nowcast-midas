@@ -738,7 +738,7 @@ class TestMIDASDummy:
 class TestMIDASARLags:
     """Exact-recovery and forecast tests for the n_ar_lags feature."""
 
-    @pytest.mark.parametrize("shift", [0, 3])
+    @pytest.mark.parametrize("shift", [-2, 0, 3])
     def test_ols_almon_exact_recovery(self, shift):
         """OLS-MIDAS (almon) with zero noise must recover alpha, weights, phi."""
         n_lags = 4

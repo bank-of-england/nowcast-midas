@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import warnings
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -277,6 +279,89 @@ def _build_ar_lag_matrix(y: np.ndarray, n_ar_lags: int) -> np.ndarray:
     return out
 
 
+def _validate_shifts(shifts: list[int] | None) -> list[int]:
+    if shifts is None:
+        return [0]
+    if (
+        not isinstance(shifts, list)
+        or not shifts
+        or not all(isinstance(h, int) for h in shifts)
+    ):
+        raise ValueError("shifts must be a non-empty list of integers.")
+    return shifts
+
+
+def _shift_slices(size: int, shift: int) -> tuple[slice, slice]:
+    """Return overlapping origin and target slices for y[t+shift] ~ X[t]."""
+    if abs(shift) >= size:
+        raise ValueError(f"shift must be in [{1 - size}, {size - 1}], got {shift}.")
+    length = size - abs(shift)
+    origin, target = max(-shift, 0), max(shift, 0)
+    return slice(origin, origin + length), slice(target, target + length)
+
+
+def _shifted_fit_rows(
+    shift: int, x_valid: np.ndarray, y_valid: np.ndarray, ar_valid: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Select complete indicator, target, and AR rows without closing data gaps."""
+    origin, target = _shift_slices(len(y_valid), shift)
+    # Own lags must precede both the indicator origin and the predicted target.
+    ar = target if shift < 0 else origin
+    rows = np.flatnonzero(x_valid[origin] & y_valid[target] & ar_valid[ar])
+    if not len(rows):
+        raise _InsufficientShiftData(f"No valid observations for shift {shift}.")
+    return rows + origin.start, rows + target.start, rows + ar.start
+
+
+class _InsufficientShiftData(ValueError):
+    """The training sample cannot support a particular shift."""
+
+
+def _require_fit_observations(n_obs: int, n_params: int) -> None:
+    if n_obs < n_params:
+        raise _InsufficientShiftData(
+            f"Insufficient observations ({n_obs}) for {n_params} parameters."
+        )
+
+
+_Fit = TypeVar("_Fit")
+
+
+def _fit_shifts(
+    shifts: list[int], fit_one: Callable[[int], _Fit], *, allow_partial: bool
+) -> Iterator[tuple[int, _Fit]]:
+    skipped = []
+    for shift in shifts:
+        try:
+            fit = fit_one(shift)
+        except _InsufficientShiftData as exc:
+            if not allow_partial:
+                raise
+            skipped.append(f"{shift}: {exc}")
+            continue
+        yield shift, fit
+    if skipped:
+        message = f"Skipping shifts with insufficient data: {'; '.join(skipped)}"
+        if len(skipped) == len(shifts):
+            raise _InsufficientShiftData(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
+
+
+def _forecast_ar_lags(
+    target: pd.DataFrame, n_lags: int, shift: int, forecast_period: pd.Period
+) -> np.ndarray:
+    """Return observed own lags, excluding the predicted quarter for leading indicators."""
+    if n_lags == 0:
+        return np.empty(0)
+    if shift < 0:
+        quarters = pd.to_datetime(target["date"]).dt.to_period("Q")
+        needed = pd.period_range(end=forecast_period - 1, periods=n_lags, freq="Q")
+        return target.set_index(quarters)["value"].reindex(needed[::-1]).to_numpy(float)
+    if len(target) < n_lags:
+        return np.full(n_lags, np.nan)
+    return target["value"].iloc[-n_lags:].to_numpy(dtype=float)[::-1]
+
+
 def sample_data(
     n_obs: int = 100,
     n_lags: int = 6,
@@ -297,7 +382,7 @@ def sample_data(
     The target is generated with a direct-forecast lead relationship:
 
     ``y[t+h] = alpha + beta * X[t] @ w
-              + sum_{k=1..p} phi[k-1] * y[t+h-k]
+              + sum_{k=1..p} phi[k-1] * y[min(t,t+h)-k]
               + noise``,
 
     where *h* is the *shift* parameter and *p* = ``n_ar_lags``.  When
@@ -319,8 +404,8 @@ def sample_data(
     seed : int
         Random seed (default 42).
     shift : int
-        Forecast lead used to generate the relationship
-        ``y[t+h] ~ X[t]`` (default 0).
+        Signed target offset in ``y[t+h] ~ X[t]`` (default 0).
+        A negative shift uses an indicator from a later quarter.
     method : str
         Weighting scheme used to generate the true weights
         (default ``'exp_almon'``).  Any scheme accepted by
@@ -406,35 +491,26 @@ def sample_data(
     dates_q = dates_q[valid]
 
     T = X.shape[0]
-    if shift < 0 or shift >= T:
-        raise ValueError(f"shift must be in [0, {T - 1}], got {shift}.")
-
-    # Generate target from known X, weights, and (optionally) own lags.
-    # DGP:  y[t+h] = alpha + beta * X[t] @ w
-    #               + sum_{k=1..p} phi[k-1] * y[t+h-k] + noise
-    # When MIDAS.fit() processes shift h it pairs y[h:] with X[:T-h],
-    # so the signal is recovered at the correct shift.
+    origin, target_rows = _shift_slices(T, shift)
+    y = np.empty(T)
+    unpaired = slice(target_rows.stop, T) if shift < 0 else slice(0, target_rows.start)
+    y[unpaired] = alpha + rng.standard_normal(abs(shift))
     p = n_ar_lags
     if p == 0:
-        if shift > 0:
-            y = np.empty(T)
-            y[:shift] = alpha + rng.standard_normal(shift)
-            y[shift:] = (
-                alpha
-                + beta_ * (X[: T - shift] @ true_weights)
-                + noise * rng.standard_normal(T - shift)
-            )
-        else:
-            y = alpha + beta_ * (X @ true_weights) + noise * rng.standard_normal(T)
+        y[target_rows] = (
+            alpha
+            + beta_ * (X[origin] @ true_weights)
+            + noise * rng.standard_normal(T - abs(shift))
+        )
     else:
-        warmup = p + shift
-        if warmup >= T:
+        warmup = target_rows.start + p
+        if warmup >= target_rows.stop:
             raise ValueError(f"n_obs too small for n_ar_lags={p} and shift={shift}.")
-        y = np.empty(T)
-        y[:warmup] = alpha + rng.standard_normal(warmup)
-        for t in range(warmup, T):
+        y[target_rows.start : warmup] = alpha + rng.standard_normal(p)
+        for t in range(warmup, target_rows.stop):
             i = t - shift
-            ar_term = float(phi_true @ y[i - p : i][::-1])
+            ar = min(i, t)
+            ar_term = float(phi_true @ y[ar - p : ar][::-1])
             y[t] = (
                 alpha
                 + beta_ * float(X[i] @ true_weights)
@@ -512,7 +588,7 @@ def sample_combo_data(
     shift : int
         Forecast lead used to generate the relationship
         ``y[t+h] ~ X[t]`` (default 0 = contemporaneous).  Must satisfy
-        ``0 <= shift < n_quarters``.
+        ``abs(shift) < n_quarters``. A negative shift uses a later indicator.
     outlier_date : str | pd.Timestamp | None
         Quarter at which to inject a one-off additive shock to the
         target.  Pass ``None`` to skip.  Default ``'2020-06-30'``.
@@ -555,8 +631,7 @@ def sample_combo_data(
         theta_true = [-0.5, -0.1]
     true_weights = np.asarray(get_weights(method, np.array(theta_true), n_lags))
 
-    if shift < 0 or shift >= n_quarters:
-        raise ValueError(f"shift must be in [0, {n_quarters - 1}], got {shift}.")
+    origin, target_rows = _shift_slices(n_quarters, shift)
 
     rng = np.random.default_rng(seed)
 
@@ -586,15 +661,16 @@ def sample_combo_data(
         quarterly_data[v] = z
         signal += gammas[v] * z
 
-    # Shift the signal forward by ``shift`` quarters: y[t+h] = signal[t] + eps.
-    # The first ``shift`` quarters of y are unrelated noise (warm-up).
+    # Target quarters without a matching indicator carry only intercept and noise.
     y = np.empty(n_quarters)
     eps = noise * rng.standard_normal(n_quarters)
-    if shift == 0:
-        y[:] = signal + eps
-    else:
-        y[:shift] = alpha + noise * rng.standard_normal(shift)
-        y[shift:] = signal[: n_quarters - shift] + eps[shift:]
+    unpaired = (
+        slice(target_rows.stop, n_quarters)
+        if shift < 0
+        else slice(0, target_rows.start)
+    )
+    y[unpaired] = alpha + noise * rng.standard_normal(abs(shift))
+    y[target_rows] = signal[origin] + eps[target_rows]
 
     # ------------------------------------------------------------------
     # Inject outlier

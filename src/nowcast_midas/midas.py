@@ -11,7 +11,16 @@ from scipy.optimize import least_squares
 from ._compat import legacy_forecast_alias
 from .plots.midas import _MIDASPlots
 from .temporal_weights import _weight_jacobian, get_weights
-from .utils import _build_ar_lag_matrix, _build_dummy_matrix, _build_lag_matrix
+from .utils import (
+    _build_ar_lag_matrix,
+    _build_dummy_matrix,
+    _build_lag_matrix,
+    _fit_shifts,
+    _forecast_ar_lags,
+    _require_fit_observations,
+    _shifted_fit_rows,
+    _validate_shifts,
+)
 
 __all__ = ["MIDAS", "FittedMidas"]
 
@@ -43,7 +52,7 @@ class MIDAS(_MIDASPlots):
         ``'ols'`` or ``'nls'``.  Defaults to ``'ols'`` for
         unrestricted/almon, ``'nls'`` otherwise.
     shifts : list[int] | None
-        Target offsets in quarters, e.g. ``[0, 1, 4]``. Each shift fits
+        Signed target offsets in quarters, e.g. ``[-1, 0, 1]``. Each shift fits
         ``y[t+shift] ~ X[t]``. The default ``[0]`` pairs observations
         from the same quarter. ``MidasCombo(horizons=...)`` instead counts
         forecast steps from the last observed target.
@@ -53,7 +62,7 @@ class MIDAS(_MIDASPlots):
         Number of autoregressive lags of the dependent variable to include
         as additional regressors (default 0 = no AR terms).  When > 0, the
         model becomes ``y[t+h] = alpha + beta * X[t]'w + gamma'D[t+h]
-        + sum_{k=1..p} phi_k * y[t+h-k] + eps`` with ``p = n_ar_lags``.
+        + sum_{k=1..p} phi_k * y[min(t,t+h)-k] + eps`` with ``p = n_ar_lags``.
     dummy_periods : list[pd.Timestamp] | None
         Quarter-end dates to include as dummy variables (default ``None``).
 
@@ -93,15 +102,7 @@ class MIDAS(_MIDASPlots):
         elif estimator == "ols" and method not in _OLS_METHODS:
             raise ValueError(f"OLS only valid for {_OLS_METHODS}, not '{method}'.")
 
-        if shifts is not None:
-            if not isinstance(shifts, list) or not all(
-                isinstance(shift, int) for shift in shifts
-            ):
-                raise ValueError("shifts must be a list of integers.")
-            if any(shift < 0 for shift in shifts):
-                raise ValueError("shifts must be non-negative integers.")
-
-        self.shifts = shifts if shifts is not None else [0]
+        self.shifts = _validate_shifts(shifts)
         self.estimator = estimator
         self.start_lag = start_lag
 
@@ -122,6 +123,9 @@ class MIDAS(_MIDASPlots):
     ) -> MIDAS:
         """Fit the MIDAS model from target and regressor DataFrames.
 
+        Missing required columns, missing target values, or an unsupported
+        shift raise `ValueError`.
+
         Parameters
         ----------
         target : pd.DataFrame
@@ -136,14 +140,12 @@ class MIDAS(_MIDASPlots):
         Returns
         -------
         self : MIDAS
-
-        Raises
-        ------
-        ValueError
-            If either input is missing a required column, the target has
-            missing values, or a shift is unsupported.
         """
+        return self._fit(target, regressors, allow_partial=False)
 
+    def _fit(
+        self, target: pd.DataFrame, regressors: pd.DataFrame, *, allow_partial: bool
+    ) -> MIDAS:
         if not {"date", "value"}.issubset(target.columns):
             raise ValueError("target DataFrame must have 'date' and 'value' columns.")
 
@@ -182,43 +184,32 @@ class MIDAS(_MIDASPlots):
         Y_ar = _build_ar_lag_matrix(y, self.n_ar_lags)
 
         # Keep rows with complete monthly and autoregressive lag blocks.
-        valid = ~np.any(np.isnan(X), axis=1)
-        if self.n_ar_lags > 0:
-            valid &= ~np.any(np.isnan(Y_ar), axis=1)
-        self.valid_mask_ = valid
+        x_valid = np.all(np.isfinite(X), axis=1)
+        y_valid = np.isfinite(y)
+        ar_valid = np.all(np.isfinite(Y_ar), axis=1)
+        self.valid_mask_ = x_valid & y_valid & ar_valid
 
-        # Fit one model per shift: y[t+h] ~ X[t]  (direct h-step forecasting)
-        T = len(y)
-        max_shift = max(self.shifts)
-        if max_shift >= T:
-            raise ValueError(
-                f"Maximum shift {max_shift} exceeds number of observations {T}."
+        def fit_one(shift: int) -> FittedMidas:
+            origin, dest, ar = _shifted_fit_rows(shift, x_valid, y_valid, ar_valid)
+            D_h = D[dest] if D is not None else None
+            dates_h = target_dates_np[dest]
+            fit = self._fit_single_shift(y[dest], X[origin], D_h, Y_ar[ar])
+            fit.dates = dates_h
+            fit.fitted_values = pd.Series(
+                fit.fitted_values, index=pd.DatetimeIndex(dates_h)
             )
+            return fit
 
         self.fits_ = {}
         all_dates = []
         all_shifts = []
         all_values = []
-
-        for shift in self.shifts:
-            # Align direct forecasts so y_{t+h} uses regressors observed at t.
-            # Dummies align with y (target frequency), not X.
-            source_valid = valid[: T - shift]
-            X_h = X[: T - shift][source_valid]
-            y_h = y[shift:][source_valid]
-            D_h = D[shift:][source_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - shift][source_valid]
-            dates_h = target_dates_np[shift:][source_valid]
-            fit = self._fit_single_shift(y_h, X_h, D_h, Y_ar_h)
-            fit.dates = dates_h
-            fit.fitted_values = pd.Series(
-                fit.fitted_values, index=pd.DatetimeIndex(dates_h)
-            )
+        for shift, fit in _fit_shifts(
+            self.shifts, fit_one, allow_partial=allow_partial
+        ):
             self.fits_[shift] = fit
-
-            # Accumulate arrays for long-format DataFrame
-            all_dates.extend(dates_h)
-            all_shifts.extend([shift] * len(dates_h))
+            all_dates.extend(fit.dates)
+            all_shifts.extend([shift] * fit.nobs)
             all_values.extend(fit.fitted_values.values)
 
         # Create long-format DataFrame once
@@ -396,6 +387,7 @@ class MIDAS(_MIDASPlots):
         if n_ar > 0:
             init_params = np.concatenate([init_params, np.zeros(n_ar)])
 
+        _require_fit_observations(len(y), len(init_params))
         result = least_squares(
             residuals_np,
             init_params,
@@ -462,15 +454,6 @@ class MIDAS(_MIDASPlots):
             forecast_origin, regressors_forecast, self.n_lags, self.start_lag
         )
 
-        # AR predictors: the p most recent target values from the training data.
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            if len(past) >= self.n_ar_lags:
-                y_ar = past[-self.n_ar_lags :][::-1]
-            else:
-                y_ar = np.full(self.n_ar_lags, np.nan)
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
@@ -494,6 +477,9 @@ class MIDAS(_MIDASPlots):
             # Add AR contribution.
             phi = fit.phi
             if len(phi) > 0:
+                y_ar = _forecast_ar_lags(
+                    self.target_, self.n_ar_lags, shift, base_period + shift
+                )
                 if np.any(np.isnan(y_ar)):
                     forecast_val = np.nan
                 else:
@@ -565,20 +551,14 @@ class MIDAS(_MIDASPlots):
             forecast_origin, regressors_forecast, self.n_lags, self.start_lag
         )
 
-        # AR predictors (mirror forecast()).
-        y_ar = np.array([])
-        if self.n_ar_lags > 0:
-            past = self.target_["value"].to_numpy(dtype=float)
-            if len(past) >= self.n_ar_lags:
-                y_ar = past[-self.n_ar_lags :][::-1]
-            else:
-                y_ar = np.full(self.n_ar_lags, np.nan)
-
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
         for shift, fit in sorted(self.fits_.items()):
             forecast_date = (base_period + shift).end_time.normalize()
             phi = fit.phi
+            y_ar = _forecast_ar_lags(
+                self.target_, self.n_ar_lags, shift, base_period + shift
+            )
 
             # If the AR block is required but unavailable, forecast() returns
             # NaN for this shift; emit no decomposition rows for it.

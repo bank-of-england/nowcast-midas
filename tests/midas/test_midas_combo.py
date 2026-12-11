@@ -1035,6 +1035,51 @@ def test_incomplete_leaf_lags_return_nan_forecasts():
     assert np.isnan(forecasts["fast"])
 
 
+def test_combo_nowcasts_same_quarter_from_leading_and_lagging_indicators():
+    target, fast, _ = sample_combo_data(
+        n_quarters=40,
+        n_lags=1,
+        monthly_vars=["fast"],
+        quarterly_vars=[],
+        method="almon",
+        theta_true=[1.0],
+        shift=-1,
+        noise=0,
+        outlier_date=None,
+    )
+    train = target.iloc[:-2]
+    slow = train.assign(variable="slow", value=target["value"].iloc[1:-1].to_numpy())
+    fast.loc[fast["date"] == target["date"].iloc[10], "value"] = np.nan
+    model = MidasCombo(
+        ComboSpec(
+            "combo",
+            [
+                MidasSpec("fast", n_lags=1),
+                OLSSpec("slow"),
+                MultiMidasSpec("joint", variables=["fast"], n_lags=1),
+            ],
+        ),
+        horizons=2,
+    ).fit(train, pd.concat([fast, slow]))
+
+    assert model.leaf_forecast_shifts_ == {
+        "fast": [-1, 0],
+        "joint": [-1, 0],
+        "slow": [1, 2],
+    }
+    forecasts = model.forecast().query("horizon == 0")
+    expected = 1 + fast["value"].iloc[-1]
+    assert target["value"].iloc[-2] == pytest.approx(expected)
+    assert (forecasts["date"] == target["date"].iloc[-2]).all()
+    np.testing.assert_allclose(forecasts["value"], expected)
+    decomp = model.forecast_decomp().query("horizon == 0")
+    assert decomp["contribution"].sum() == pytest.approx(expected)
+
+    fitted = model.fitted_["joint"][-1]
+    assert np.isnan(fitted[9]) and np.isnan(fitted[-1])
+    np.testing.assert_allclose(fitted[:9], train["value"].iloc[:9])
+
+
 def test_unavailable_long_horizon_does_not_discard_shorter_leaf_models():
     target_dates = pd.date_range("2020-03-31", periods=4, freq="QE")
     regressor_dates = pd.date_range("2019-01-31", "2021-03-31", freq="ME")
@@ -1063,6 +1108,54 @@ def test_unavailable_long_horizon_does_not_discard_shorter_leaf_models():
 
     assert set(model.midas_models_["x"]) == {0, 1, 2, 3}
     assert len(model.forecast()) == 10
+
+
+def test_empty_shift_preserves_other_forecasts_for_each_leaf_type():
+    quarters = pd.date_range("2020-03-31", periods=9, freq="QE")
+    target = pd.DataFrame(
+        {
+            "date": quarters[:-1],
+            "variable": "y",
+            "frequency": "QE",
+            "value": np.arange(8),
+        }
+    )
+    months = pd.date_range(quarters[5], quarters[-1], freq="ME")
+    monthly = pd.DataFrame(
+        {
+            "date": months,
+            "variable": "x",
+            "frequency": "ME",
+            "value": np.arange(len(months)),
+        }
+    )
+    quarterly = monthly.loc[monthly["date"].dt.is_quarter_end].assign(
+        variable="z", frequency="QE"
+    )
+    regressors = pd.concat([monthly, quarterly])
+    spec = ComboSpec(
+        "combo",
+        [
+            MidasSpec("x", n_lags=1),
+            OLSSpec("z"),
+            MultiMidasSpec("joint", ["x"], n_lags=1),
+        ],
+        minimum_sample_size=1,
+    )
+    short = MidasCombo(spec, horizons=1).fit(target, regressors).forecast()
+    with pytest.warns(RuntimeWarning, match="Skipping shifts"):
+        model = MidasCombo(spec, horizons=5).fit(target, regressors)
+    forecasts = model.forecast().pivot(index="horizon", columns="spec", values="value")
+
+    np.testing.assert_allclose(
+        forecasts.loc[0], short.set_index("spec").loc[forecasts.columns, "value"]
+    )
+    np.testing.assert_allclose(forecasts.loc[0], 8.0)
+    assert forecasts.loc[:1].notna().all().all()
+    assert np.isnan(forecasts.loc[2, "z"])  # Only one row for two OLS parameters.
+    assert forecasts.loc[2, ["x", "joint", "combo"]].notna().all()
+    assert forecasts.loc[3:].isna().all().all()
+    assert set(model.forecast_decomp()["horizon"]) == {0, 1, 2}
 
 
 def test_all_nonfinite_leaf_is_available_as_nan_for_every_step():
