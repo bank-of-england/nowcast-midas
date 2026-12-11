@@ -19,6 +19,7 @@ from .utils import (
     _build_dummy_matrix,
     _build_lag_matrix,
     _build_quarterly_lag_matrix,
+    _fit_origin_dates,
     _fit_shifts,
     _forecast_ar_lags,
     _require_fit_observations,
@@ -260,7 +261,12 @@ class MultiMIDAS:
 
         target_dates_np = pd.to_datetime(target["date"]).values
         y = target["value"].to_numpy(dtype=float)
-        T = len(y)
+        model_regressors = regressors.loc[
+            regressors["variable"].isin(s.variable for s in self.specs)
+        ]
+        origin_dates, origin_rows = _fit_origin_dates(
+            target_dates_np, model_regressors, self.shifts
+        )
 
         # Build a lag matrix for each monthly MIDAS variable.
         X_list: list[np.ndarray] = []
@@ -271,7 +277,7 @@ class MultiMIDAS:
             if var_data.empty:
                 raise ValueError(f"Variable '{spec.variable}' not found in regressors.")
             X_list.append(
-                _build_lag_matrix(target["date"], var_data, spec.n_lags, spec.start_lag)
+                _build_lag_matrix(origin_dates, var_data, spec.n_lags, spec.start_lag)
             )
 
         # Build a lag matrix for each quarterly linear variable.
@@ -284,7 +290,7 @@ class MultiMIDAS:
                 raise ValueError(f"Variable '{spec.variable}' not found in regressors.")
             Z_list.append(
                 _build_quarterly_lag_matrix(
-                    target["date"], var_data, spec.n_lags, spec.start_lag
+                    origin_dates, var_data, spec.n_lags, spec.start_lag
                 )
             )
 
@@ -295,19 +301,21 @@ class MultiMIDAS:
         Y_ar = _build_ar_lag_matrix(y, self.n_ar_lags)
 
         # Keep rows with finite lags for every variable.
-        x_valid = np.ones(T, dtype=bool)
+        x_valid = np.ones(len(origin_dates), dtype=bool)
         for X_k in X_list:
             x_valid &= np.all(np.isfinite(X_k), axis=1)
         for Z_k in Z_list:
             x_valid &= np.all(np.isfinite(Z_k), axis=1)
         y_valid = np.isfinite(y)
         ar_valid = y_valid & np.all(np.isfinite(Y_ar), axis=1)
-        self.valid_mask_ = x_valid & ar_valid
+        self.valid_mask_ = x_valid[origin_rows[0]] & ar_valid
 
         def fit_one(shift: int) -> FittedMultiMidas:
             # Pair origin X[t] with target y[t+h]. Apply the complete-case
             # mask after shifting so the calendar alignment remains intact.
-            origin, dest, ar = _shifted_fit_rows(shift, x_valid, y_valid, ar_valid)
+            origin, dest, ar = _shifted_fit_rows(
+                shift, origin_rows, x_valid, y_valid, ar_valid
+            )
             X_h = [X_k[origin] for X_k in X_list]
             Z_h = [Z_k[origin] for Z_k in Z_list]
             D_h = D[dest] if D is not None else None

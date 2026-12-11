@@ -300,17 +300,49 @@ def _shift_slices(size: int, shift: int) -> tuple[slice, slice]:
     return slice(origin, origin + length), slice(target, target + length)
 
 
+def _fit_origin_dates(
+    target_dates: np.ndarray, regressors: pd.DataFrame, shifts: list[int]
+) -> tuple[pd.DatetimeIndex, dict[int, np.ndarray]]:
+    """Map each target to its indicator row, retaining observed leading quarters."""
+    dates = pd.DatetimeIndex(target_dates)
+    if min(shifts) >= 0:
+        return dates, {0: np.arange(len(dates))}
+
+    targets = dates.to_period("Q")
+    finite_dates = regressors.loc[np.isfinite(regressors["value"]), "date"]
+    observed = pd.DatetimeIndex(finite_dates).to_period("Q").unique()
+    quarters = targets.union(observed).unique().sort_values()
+    rows = {0: quarters.get_indexer(targets)}
+    for shift in shifts:
+        if shift < 0:
+            needed = targets - shift
+            rows[shift] = np.where(
+                needed.isin(observed), quarters.get_indexer(needed), -1
+            )
+    return quarters.to_timestamp(how="end").normalize(), rows
+
+
 def _shifted_fit_rows(
-    shift: int, x_valid: np.ndarray, y_valid: np.ndarray, ar_valid: np.ndarray
+    shift: int,
+    origin_rows: dict[int, np.ndarray],
+    x_valid: np.ndarray,
+    y_valid: np.ndarray,
+    ar_valid: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Select complete indicator, target, and AR rows without closing data gaps."""
-    origin, target = _shift_slices(len(y_valid), shift)
-    # Own lags must precede both the indicator origin and the predicted target.
-    ar = target if shift < 0 else origin
-    rows = np.flatnonzero(x_valid[origin] & y_valid[target] & ar_valid[ar])
-    if not len(rows):
+    if shift < 0:
+        dest = np.flatnonzero(origin_rows[shift] >= 0)
+        origin = origin_rows[shift][dest]
+        ar = dest
+    else:
+        source, target = _shift_slices(len(y_valid), shift)
+        ar = np.arange(source.start, source.stop)
+        origin = origin_rows[0][source]
+        dest = np.arange(target.start, target.stop)
+    valid = x_valid[origin] & y_valid[dest] & ar_valid[ar]
+    if not valid.any():
         raise _InsufficientShiftData(f"No valid observations for shift {shift}.")
-    return rows + origin.start, rows + target.start, rows + ar.start
+    return origin[valid], dest[valid], ar[valid]
 
 
 class _InsufficientShiftData(ValueError):

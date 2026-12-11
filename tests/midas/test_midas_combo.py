@@ -1076,8 +1076,39 @@ def test_combo_nowcasts_same_quarter_from_leading_and_lagging_indicators():
     assert decomp["contribution"].sum() == pytest.approx(expected)
 
     fitted = model.fitted_["joint"][-1]
-    assert np.isnan(fitted[9]) and np.isnan(fitted[-1])
-    np.testing.assert_allclose(fitted[:9], train["value"].iloc[:9])
+    assert np.isnan(fitted[9])
+    np.testing.assert_allclose(
+        np.delete(fitted, 9), train["value"].drop(train.index[9])
+    )
+
+
+def test_combo_leading_shift_can_fit_without_contemporaneous_overlap():
+    dates = pd.date_range("2020-03-31", periods=7, freq="QE")
+    target = pd.DataFrame(
+        {
+            "date": dates[:3],
+            "value": [4.0, -2.0, 10.0],
+            "variable": "y",
+            "frequency": "QE",
+        }
+    )
+    reg = pd.DataFrame(
+        {
+            "date": dates[3:],
+            "value": [1.0, -2.0, 4.0, 0.0],
+            "variable": "x",
+            "frequency": "QE",
+        }
+    )
+    combo = MidasCombo(
+        ComboSpec("avg", [OLSSpec("x")], minimum_sample_size=3), horizons=2
+    )
+    with pytest.warns(RuntimeWarning, match="Skipping shifts"):
+        combo.fit(target, reg)
+    forecasts = combo.forecast()
+    np.testing.assert_allclose(forecasts.query("horizon == 0")["value"], [2.0, 2.0])
+    assert forecasts.query("horizon == 1")["value"].isna().all()
+    assert combo.forecast_decomp()["contribution"].sum() == pytest.approx(2.0)
 
 
 def test_unavailable_long_horizon_does_not_discard_shorter_leaf_models():

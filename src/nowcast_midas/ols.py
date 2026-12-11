@@ -12,6 +12,7 @@ from .utils import (
     _build_ar_lag_matrix,
     _build_dummy_matrix,
     _build_quarterly_lag_matrix,
+    _fit_origin_dates,
     _fit_shifts,
     _forecast_ar_lags,
     _require_fit_observations,
@@ -175,8 +176,11 @@ class OLS:
         )
         y = target["value"].to_numpy(dtype=float)
 
+        origin_dates, origin_rows = _fit_origin_dates(
+            target_dates_np, regressors, self.shifts
+        )
         X = _build_quarterly_lag_matrix(
-            target_dates_np, regressors, self.n_lags, self.start_lag
+            origin_dates, regressors, self.n_lags, self.start_lag
         )
 
         D = None
@@ -193,10 +197,12 @@ class OLS:
         if D is not None:
             y_valid &= np.all(np.isfinite(D), axis=1)
         ar_valid = y_valid & np.all(np.isfinite(Y_ar), axis=1)
-        self.valid_mask_ = x_valid & ar_valid
+        self.valid_mask_ = x_valid[origin_rows[0]] & ar_valid
 
         def fit_one(shift: int) -> FittedOLS:
-            origin, dest, ar = _shifted_fit_rows(shift, x_valid, y_valid, ar_valid)
+            origin, dest, ar = _shifted_fit_rows(
+                shift, origin_rows, x_valid, y_valid, ar_valid
+            )
             D_h = D[dest] if D is not None else None
             dates_h = target_dates_np[dest]
             fit = self._fit_single_shift(y[dest], X[origin], D_h, Y_ar[ar])

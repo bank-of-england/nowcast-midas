@@ -157,7 +157,9 @@ Internally `fit()` runs three stages:
    all required shifts. If a shift has no usable training pairs or too
    few observations for its estimator, the leaf emits a
    `RuntimeWarning` and returns `NaN` for that step. Its other shifts
-   remain available.
+   remain available. A negative shift counts its own observed pairs
+   toward `minimum_sample_size`, since a later indicator can cover
+   target quarters that have no contemporaneous indicator.
 2. **OLS and joint MIDAS stages** — the same rule applies to `OLSSpec`
    and `MultiMidasSpec` leaves.
 3. **Combo stage** — every `ComboSpec` node, at every horizon,

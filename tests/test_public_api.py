@@ -107,6 +107,39 @@ def test_standalone_shifts_are_offsets_from_the_regressor_quarter(
     ("model_type", "kwargs"),
     [(MIDAS, {}), (OLS, {}), (MultiMIDAS, {"variables": ["x"]})],
 )
+def test_leading_shift_uses_last_target_only_when_next_indicator_is_observed(
+    model_type, kwargs
+):
+    target, reg, _ = sample_combo_data(
+        n_quarters=9,
+        n_lags=1,
+        monthly_vars=["x"],
+        quarterly_vars=[],
+        method="almon",
+        theta_true=[1.0],
+        shift=-1,
+        noise=0,
+        outlier_date=None,
+    )
+    train = target.iloc[:-1]
+    if model_type is OLS:
+        reg = reg.loc[reg["date"].dt.is_quarter_end]
+    model = model_type(n_lags=1, shifts=[-1, 0], **kwargs).fit(train, reg)
+    fit = model.fits_[-1]
+    np.testing.assert_array_equal(fit.dates, train["date"])
+    np.testing.assert_allclose(fit.fitted_values, train["value"])
+
+    reg = reg.copy()
+    reg.loc[reg["date"] > train["date"].iloc[-1], "value"] = np.nan
+    fit = model.fit(train, reg).fits_[-1]
+    np.testing.assert_array_equal(fit.dates, train["date"].iloc[:-1])
+    np.testing.assert_allclose(fit.fitted_values, train["value"].iloc[:-1])
+
+
+@pytest.mark.parametrize(
+    ("model_type", "kwargs"),
+    [(MIDAS, {}), (OLS, {}), (MultiMIDAS, {"variables": ["x"]})],
+)
 def test_leading_indicator_keeps_dummies_and_own_lags_on_target_dates(
     model_type, kwargs
 ):

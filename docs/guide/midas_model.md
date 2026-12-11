@@ -125,8 +125,10 @@ model.fit(target, regressors)
 ```
 
 For each $h$ in `shifts`, `fit()` pairs $X_t$ with $y_{t+h}$ wherever
-both rows fall within the training sample. For example, shift -1 pairs
-`X[1:]` with `y[:-1]`. Each fit is stored in `model.fits_`:
+both observations are available. For example, at shift -1 a Q3 target
+pairs with the Q4 indicator, even if Q3 is the last observed target.
+If the Q4 indicator is not yet available, the fit omits that pair.
+Each fit is stored in `model.fits_`:
 
 ```python
 model.fits_[0]  # y[t]   ~ X[t]

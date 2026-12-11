@@ -361,7 +361,7 @@ class MidasCombo(_ComboPlots):
             forecast_shifts[name] = required
             finite = [shift for shift in required if shift is not None]
             limit = len(self.target_) - 1
-            min_shift = max(min([0, *finite]), -limit)
+            min_shift = min([0, *finite])
             max_shift = min(max([0, *finite]), limit)
             model_shifts[name] = list(range(min_shift, max_shift + 1))
 
@@ -929,14 +929,7 @@ class MidasCombo(_ComboPlots):
 
             try:
                 model._fit(target_df, regressor_df, allow_partial=True)
-
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
-
-                if (
-                    spec.minimum_sample_size is not None
-                    and len(fits_shift0["value"]) < spec.minimum_sample_size
-                ):
-                    raise ValueError()
+                _apply_leaf_sample_minimum(model, spec.minimum_sample_size)
 
                 midas_dfs_list.append(
                     self._leaf_fits_by_step(spec.variable, model.fits_df_)
@@ -1002,16 +995,7 @@ class MidasCombo(_ComboPlots):
 
             try:
                 model._fit(target_df, regressor_df, allow_partial=True)
-
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
-
-                if (
-                    spec.minimum_sample_size is not None
-                    and len(fits_shift0["value"]) < spec.minimum_sample_size
-                ):
-                    raise ValueError()
-                    # This follows the EViews implementation, but the check must
-                    # also cover other shifts.
+                _apply_leaf_sample_minimum(model, spec.minimum_sample_size)
 
                 ols_dfs_list.append(
                     self._leaf_fits_by_step(spec.variable, model.fits_df_)
@@ -1086,16 +1070,7 @@ class MidasCombo(_ComboPlots):
 
             try:
                 model._fit(target_df, regressor_df, allow_partial=True)
-
-                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == 0]
-
-                if (
-                    spec.minimum_sample_size is not None
-                    and len(fits_shift0["value"]) < spec.minimum_sample_size
-                ):
-                    raise ValueError()
-                    # This follows the EViews implementation, but the check must
-                    # also cover other shifts.
+                _apply_leaf_sample_minimum(model, spec.minimum_sample_size)
 
             except ValueError:
                 warnings.warn(
@@ -1193,6 +1168,34 @@ class MidasCombo(_ComboPlots):
 # ======================================================================== #
 #  Module-level helpers                                                     #
 # ======================================================================== #
+
+
+def _apply_leaf_sample_minimum(
+    model: MIDAS | OLS | MultiMIDAS, minimum: int | None
+) -> None:
+    if minimum is None:
+        return
+    # Nonnegative shifts keep the shift-zero baseline. Leading shifts can
+    # have a full training sample even when there is no contemporaneous fit.
+    baseline = model.fits_.get(0)
+    baseline_nobs = baseline.nobs if baseline is not None else 0
+    skipped = [
+        shift
+        for shift, fit in model.fits_.items()
+        if (fit.nobs if shift < 0 else baseline_nobs) < minimum
+    ]
+    if not skipped:
+        return
+    if len(skipped) == len(model.fits_):
+        raise ValueError(f"No shifts meet minimum_sample_size={minimum}.")
+    for shift in skipped:
+        del model.fits_[shift]
+    model.fits_df_ = model.fits_df_.loc[~model.fits_df_["shift"].isin(skipped)]
+    warnings.warn(
+        f"Skipping shifts {skipped} below minimum_sample_size={minimum}.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
 
 
 def _validate_pipeline_inputs(
