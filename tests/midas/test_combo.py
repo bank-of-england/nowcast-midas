@@ -68,7 +68,7 @@ def test_midascombo_exact_recovery(kind, h):
         n_lags=6,
         noise=NOISE,
         seed=11,
-        horizon=h,
+        shift=h,
         method=method,
         monthly_vars=monthly,
         quarterly_vars=quarterly,
@@ -79,8 +79,8 @@ def test_midascombo_exact_recovery(kind, h):
     target_fit = target.iloc[:N_FIT].copy()
     y_truth = float(target["value"].iloc[N_FIT + h])
 
-    # Direct forecasting dates the forecast at ``T_X + horizon``.  To recover
-    # the held-out truth at T+(h+1) with the horizon-h model, the latest
+    # Direct forecasting dates the forecast at ``T_X + shift``.  To recover
+    # the held-out truth at T+(h+1) with the shift-h model, the latest
     # regressor must be ``T_X = T + 1`` quarter, so filter out any later X.
     last_x_date = target_fit["date"].iloc[-1] + pd.offsets.QuarterEnd(1)
     regressors = regressors[regressors["date"] <= last_x_date].copy()
@@ -301,7 +301,7 @@ def test_midascombo_ragged_edge():
         assert spec_forecasts["value"].notna().any()
 
 
-def test_midascombo_uses_leaf_specific_availability_horizons():
+def test_midascombo_uses_leaf_specific_availability_shifts():
     sample = sample_midas(method="unrestricted")
     vintage = sample.vintages[2]
     target = vintage.target_train.copy()
@@ -487,12 +487,9 @@ def test_residuals_from_fits_df_exact_recovery():
             residuals_from_fits_df = obs_vals - fitted_vals
 
             # Get residuals from fit object
-            if var in mc.midas_models_ and h in mc.midas_models_[var]:
-                fit = mc.midas_models_[var][h]
-            elif var in mc.ols_models_ and h in mc.ols_models_[var]:
-                fit = mc.ols_models_[var][h]
-            else:
-                continue
+            shift = mc.leaf_forecast_shifts_[var][h]
+            models = mc.midas_models_ if isinstance(spec, MidasSpec) else mc.ols_models_
+            fit = models[var][shift]
 
             # Compare: residuals should match to machine precision
             np.testing.assert_allclose(

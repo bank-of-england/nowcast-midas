@@ -3,11 +3,11 @@
 This page covers the single-indicator
 [`MIDAS`](../api.md#nowcast_midas.midas.MIDAS) class: how to specify it,
 estimate it (OLS vs NLS), add AR lags and outlier dummies, fit multiple
-horizons in one call, and produce out-of-sample forecasts.
+shifts in one call, and produce out-of-sample forecasts.
 
 ## Model
 
-The direct $h$-step MIDAS regression of a low-frequency target
+For a target shift of $h$ quarters, the direct MIDAS regression of a low-frequency target
 $y_{t+h}$ on a single high-frequency indicator $x_{t,j}$
 ($j=0,\dots,K-1$) is
 
@@ -23,7 +23,7 @@ $$
   shape parameters $\theta_h$.
 * $\mathbf{d}_{t+h}$ = optional outlier-dummy block.
 * $p$ = `n_ar_lags` autoregressive lags of the target.
-* All parameters are **horizon-specific** (one set per $h$).
+* All parameters are **shift-specific** (one set per $h$).
 
 ## Input data
 
@@ -58,18 +58,23 @@ model = MIDAS(
     n_lags=6,  # high-frequency lags per low-frequency obs
     n_pars_weights=2,  # shape parameters of the weight scheme
     estimator=None,  # 'ols' / 'nls' (auto-selected from method)
-    horizons=[0, 1, 4],  # explicit list of horizons to fit (default None -> [0])
+    shifts=[0, 1, 4],  # target offsets in quarters (default: [0])
     start_lag=0,  # shift the lag window forward by k high-frequency periods
     n_ar_lags=0,  # autoregressive lags of y (0 = no AR term)
     dummy_periods=None,  # list[pd.Timestamp] of outlier quarters
 )
 ```
 
-!!! note "`horizons` here is a list, not a count"
-    `MIDAS(horizons=...)` takes an explicit list of horizon indices to fit
-    (`None` is treated as `[0]`, i.e. nowcast only). This is different from
-    `MidasCombo(horizons=...)`, which takes an `int` — the *number* of
-    application forecast steps to produce.
+!!! note "Model shift vs. forecast horizon"
+    `shifts=[0, 1]` fits two models: one pairs `X[t]` with `y[t]`, the
+    other with `y[t+1]`. `MidasCombo(horizons=2)` requests the next two
+    target quarters. Which shift supplies each step depends on the latest
+    indicator release.
+
+    **Migration:** On `MIDAS`, `OLS`, and `MultiMIDAS`, replace `horizons=`
+    with `shifts=`. For standalone summaries, plots, and data simulators,
+    replace `horizon=` with `shift=`. Read `shift` instead of `horizon` in
+    standalone fit, forecast, and decomposition tables. The combo API is unchanged.
 
 ### Weighting schemes (`method`)
 
@@ -115,20 +120,20 @@ quarter to the design matrix. The estimated coefficients live in
 quarters. Dummies travel with the **target** (so they are aligned with
 $y_{t+h}$, not with $X_t$).
 
-## Fitting and direct multi-horizon estimation
+## Fitting and direct multi-shift estimation
 
 ```python
 model.fit(target, regressors)
 ```
 
-For each $h$ in `horizons`, `fit()` independently estimates a model on
+For each $h$ in `shifts`, `fit()` independently estimates a model on
 the pair $(y[h:],\, X[:T-h])$ — i.e. the direct $h$-step alignment
 $y_{t+h} \sim X_t$. Each fit is stored in `model.fits_`:
 
 ```python
-model.fits_[0]  # 1qa model: y[t]   ~ X[t]
-model.fits_[1]  # 2qa model: y[t+1] ~ X[t]
-model.fits_[4]  # 5qa model: y[t+4] ~ X[t]
+model.fits_[0]  # y[t]   ~ X[t]
+model.fits_[1]  # y[t+1] ~ X[t]
+model.fits_[4]  # y[t+4] ~ X[t]
 ```
 
 Each entry is a `FittedMidas` dataclass with:
@@ -144,7 +149,7 @@ Each entry is a `FittedMidas` dataclass with:
 | `fitted_values`  | `(T_h,)`        | $\hat y$ on the valid rows          |
 | `residuals`      | `(T_h,)`        | $y - \hat y$                         |
 | `nobs`           | int             | number of observations used          |
-| `y`, `X`         | arrays          | the data fitted at this horizon      |
+| `y`, `X`         | arrays          | the data fitted at this shift      |
 
 The model drops rows with missing required lags, including rows affected by
 insufficient monthly data or AR warm-up. `model.valid_mask_` records the
@@ -157,15 +162,15 @@ fc = model.forecast(regressors)
 ```
 
 `forecast()` produces a **long-format** DataFrame with columns
-`date`, `horizon`, `spec`, `value` — one row per fitted horizon. `spec`
+`date`, `shift`, `spec`, `value` — one row per fitted shift. `spec`
 is the indicator name (the regressor `variable` value, or `"target"`
 when the frame has no `variable` column):
 
 ```
-        date  horizon    spec  value
-0 2025-03-31        0  target   1.23
-1 2025-06-30        1  target   1.18
-2 2026-03-31        4  target   1.05
+        date  shift    spec  value
+0 2025-03-31      0  target   1.23
+1 2025-06-30      1  target   1.18
+2 2026-03-31      4  target   1.05
 ```
 
 Mechanics:
@@ -173,12 +178,11 @@ Mechanics:
 * The **latest available regressor date** $T_X$ is the latest date in
   `regressors_forecast` with a finite value. This date supplies the most
   timely regressor observation; the model applies no additional cap.
-* Direct forecasting fits $y_{t+h} \sim X_t$, so for each horizon $h$ the
+* Direct forecasting fits $y_{t+h} \sim X_t$, so for each shift $h$ the
   lag row is built at $T_X$ and the forecast target date is
   $T_X + h$ quarters (`latest_regressor_date + h * 3 months`).
-* Equivalently, to forecast $y_{T+\text{step}}$ where $T$ is the last
-  observed target, the horizon used is the gap between the forecast date and
-  the latest regressor: $h = (T + \text{step}) - T_X$.
+* If $T$ is the last observed target quarter, combo horizon $s$ targets
+  $T+s+1$. The shift required from this indicator is $h=(T+s+1)-T_X$.
 * If the model uses dummies, the dummy row is built at the
   **forecast target date** (consistent with the in-sample alignment).
 * If the model uses AR lags, the $p$ most recent target values at
@@ -192,8 +196,8 @@ lead, so a forecast is OOS even with training-period regressors.
 ### Long-format outputs
 
 `fit()` also stores the in-sample fitted values as
-`model.fits_df_` (`date`, `horizon`, `value`), and `forecast()` stores its
-return value as `model.forecasts_df_` (`date`, `horizon`, `spec`, `value`).
+`model.fits_df_` (`date`, `shift`, `value`), and `forecast()` stores its
+return value as `model.forecasts_df_` (`date`, `shift`, `spec`, `value`).
 
 ### Forecast decomposition
 
@@ -201,31 +205,31 @@ return value as `model.forecasts_df_` (`date`, `horizon`, `spec`, `value`).
 dec = model.forecast_decomp(regressors, regressor_name="indicator")
 ```
 
-Splits every horizon's point forecast into additive components
+Splits every shift's point forecast into additive components
 (`intercept`, the weighted MIDAS block, `dummy_i`, `ar_lagk`) that sum
-back to the value returned by `forecast()`. Columns: `horizon`, `date`,
+back to the value returned by `forecast()`. Columns: `shift`, `date`,
 `component`, `contribution`, `weight`. See
 [Interpreting decompositions](decomposition.md).
 
 ## Inspecting and plotting
 
 ```python
-model.summary()  # text summary of every fitted horizon
-model.summary(horizon=0)  # only h=0
-model.plot_fit(horizon=0)  # in-sample fit
-model.plot_weights(horizon=0)  # resolved weight vector w(j;θ)
+model.summary()  # text summary of every fitted shift
+model.summary(shift=0)  # only h=0
+model.plot_fit(shift=0)  # in-sample fit
+model.plot_weights(shift=0)  # resolved weight vector w(j;θ)
 ```
 
 ## Synthetic data with a built-in DGP
 
-`utils.sample_data(horizon=h, ...)` simulates a target that follows the
-MIDAS DGP at horizon $h$:
+`utils.sample_data(shift=h, ...)` simulates a target that follows the
+MIDAS DGP at shift $h$:
 
 $$
 y_{t+h} \;=\; \alpha \;+\; \beta\, X_t\, w \;+\; \varepsilon_{t+h}.
 $$
 
-Fitting `MIDAS(..., horizons=[h])` on this data should recover the
+Fitting `MIDAS(..., shifts=[h])` on this data should recover the
 generating parameters and produce essentially zero residuals when
 `noise=0`. The package's exact-recovery tests rely on this.
 
@@ -237,8 +241,8 @@ target, regressors = sample_data(
     n_lags=6,
     noise=1e-10,
     seed=0,
-    horizon=4,
+    shift=4,
     method="almon",
 )
-model = MIDAS(method="almon", n_lags=6, horizons=[4]).fit(target, regressors)
+model = MIDAS(method="almon", n_lags=6, shifts=[4]).fit(target, regressors)
 ```

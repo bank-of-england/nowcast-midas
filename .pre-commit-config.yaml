@@ -28,7 +28,7 @@ repos:
       - id: pydoclint
         name: Run pydoclint
         entry: pydoclint
-        args: [--style=numpy, .]
+        args: [--style=numpy, '--exclude=\.git|\.tox|\.venv', .]
         language: system
         pass_filenames: false
       - id: build-docs

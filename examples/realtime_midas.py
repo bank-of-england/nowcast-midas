@@ -11,6 +11,7 @@ import forecast_realtime as rt
 import news_decomp as nd
 import pandas as pd
 
+from nowcast_midas import ComboSpec, MidasSpec
 from nowcast_midas.utils import sample_combo_data
 
 
@@ -30,12 +31,11 @@ def main() -> None:
     )
     data = fe.NowcastData(outturns_data=outturns_data)
 
-    model = rt.models.ForecastMIDAS(
+    indicator = MidasSpec("monthly_1", method="almon", n_lags=6)
+    model = rt.models.ForecastMIDASCombo(
+        combo_specs=ComboSpec("monthly", sources=[indicator]),
         formula="quarterly_target ~ monthly_1",
-        method="almon",
-        n_lags=6,
-        estimator="ols",
-        horizons=[0, 1],
+        horizons=2,
     )
     rt_model = rt.RealTimeModel(models=model, data=data)
     first_vintage = target["vintage_date"].iloc[24].strftime("%Y-%m-%d")

@@ -3,7 +3,7 @@
 `~nowcast_midas.utils.sample_data` and
 `~nowcast_midas.utils.sample_combo_data` underpin most of the test
 suite but were never checked in their own right.  These tests pin down
-their output schema, seed reproducibility, horizon validation and the
+their output schema, seed reproducibility, shift validation and the
 optional target outlier.
 """
 
@@ -44,9 +44,9 @@ def test_sample_data_seed_changes_values_not_dates():
     assert not np.allclose(a_t["value"], b_t["value"])
 
 
-def test_sample_data_horizon_out_of_range_raises():
-    with pytest.raises(ValueError, match="horizon must be in"):
-        sample_data(n_obs=40, seed=0, horizon=999)
+def test_sample_data_shift_out_of_range_raises():
+    with pytest.raises(ValueError, match="shift must be in"):
+        sample_data(n_obs=40, seed=0, shift=999)
 
 
 def test_sample_data_negative_ar_lags_raises():
@@ -68,7 +68,7 @@ def test_sample_data_ar_lags_embed_persistence():
 
 
 def test_sample_combo_data_long_format_schema():
-    target, regressors, info = sample_combo_data(n_quarters=48, seed=0)
+    target, regressors, info = sample_combo_data(n_quarters=48, seed=0, shift=1)
     expected = {"date", "variable", "frequency", "value"}
     assert set(target.columns) == expected
     assert set(regressors.columns) == expected
@@ -76,6 +76,8 @@ def test_sample_combo_data_long_format_schema():
     assert set(info["monthly_vars"]).issubset(set(regressors["variable"]))
     assert set(info["quarterly_vars"]).issubset(set(regressors["variable"]))
     assert len(info["weights"]) == 6
+    assert info["shift"] == 1
+    assert "horizon" not in info
 
 
 def test_sample_combo_data_custom_variable_names():
@@ -122,6 +124,6 @@ def test_sample_combo_data_outlier_outside_sample_raises():
         sample_combo_data(n_quarters=20, seed=0, outlier_date="1990-06-30")
 
 
-def test_sample_combo_data_horizon_out_of_range_raises():
-    with pytest.raises(ValueError, match="horizon must be in"):
-        sample_combo_data(n_quarters=20, seed=0, horizon=999)
+def test_sample_combo_data_shift_out_of_range_raises():
+    with pytest.raises(ValueError, match="shift must be in"):
+        sample_combo_data(n_quarters=20, seed=0, shift=999)

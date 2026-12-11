@@ -3,7 +3,7 @@
 Every `nowcast_midas` model can decompose a forecast into additive components.
 `MIDAS`, `OLS`, `MultiMIDAS`, and `MidasCombo` each expose a `forecast_decomp()` method that
 returns a **long-format** table where **one row = one additive component** of a
-single horizon's forecast.
+single forecast.
 
 The examples below use the sampled data returned by
 `nowcast_midas.utils.sample_combo_data()` and the
@@ -33,7 +33,8 @@ the remaining columns when it stores one decomposition for each vintage.
 
 | Column | From | Meaning |
 |---|---|---|
-| `horizon` / `forecast_horizon` | model | Steps ahead (0 = nowcast) |
+| `horizon` | `MidasCombo` | Forecast step (0 = first quarter after the last observed target) |
+| `shift` | standalone model | Quarters from the regressor origin to the forecast target |
 | `date` | model | Target period being forecast |
 | `component` | model | **Contributing component** (see [§3](#3-component-namespace)) |
 | `contribution` | model | **Signed additive contribution** (target units) |

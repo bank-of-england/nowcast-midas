@@ -32,7 +32,7 @@ y_{t+h} \;=\; a^{(k)}_h \;+\; \mathbf{z}^{(k)\,\top}_t c^{(k)}_h
    \;+\; \mathbf{d}_{t+h}^{\!\top}\gamma^{(k)}_h \;+\; \varepsilon_{t+h}.
 $$
 
-In both cases, the pipeline stores one model per horizon $h$ in
+In both cases, the pipeline stores one model per target shift $h$ in
 `MidasCombo.midas_models_[var][h]` and `MidasCombo.ols_models_[var][h]`.
 
 ### 2. Layer 1 — soft combination

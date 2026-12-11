@@ -115,17 +115,17 @@ class TestMIDASFit:
     def test_shape_mismatch_raises(self):
         y, X = _simulate(TRUE_W)
         with pytest.raises(ValueError, match="cols"):
-            MIDAS(n_lags=10)._fit_single_horizon(y, X)
+            MIDAS(n_lags=10)._fit_single_shift(y, X)
 
     def test_row_mismatch_raises(self):
         y, X = _simulate(TRUE_W)
         with pytest.raises(ValueError, match="row counts"):
-            MIDAS(n_lags=K)._fit_single_horizon(y[:5], X)
+            MIDAS(n_lags=K)._fit_single_shift(y[:5], X)
 
     @pytest.mark.parametrize("method", ["almon", "unrestricted"])
     def test_fit_populates_attrs(self, method):
         y, X = _simulate(TRUE_W)
-        fit = MIDAS(method=method, n_lags=K)._fit_single_horizon(y, X)
+        fit = MIDAS(method=method, n_lags=K)._fit_single_shift(y, X)
         assert isinstance(fit, FittedMidas)
         assert fit.nobs == T
         assert fit.residuals.shape == (T,)
@@ -135,8 +135,8 @@ class TestMIDASFit:
         """Plot uses the fits_ dict directly."""
         y, X = _simulate(TRUE_W)
         m = MIDAS(method="almon", n_lags=K)
-        m.fits_[0] = m._fit_single_horizon(y, X)
-        fig, ax = m.plot_fit(horizon=0)
+        m.fits_[0] = m._fit_single_shift(y, X)
+        fig, ax = m.plot_fit(shift=0)
         assert fig is not None
         assert ax is not None
         # Actual and fitted series are both drawn.
@@ -152,35 +152,35 @@ class TestMIDASWeightRecovery:
     def test_unrestricted(self):
         true_w = np.array([0.4, 0.25, 0.15, 0.10, 0.07, 0.03])
         y, X = _simulate(true_w)
-        fit = MIDAS(method="unrestricted", n_lags=K)._fit_single_horizon(y, X)
+        fit = MIDAS(method="unrestricted", n_lags=K)._fit_single_shift(y, X)
         np.testing.assert_allclose(fit.weights, true_w, atol=self.ATOL)
 
     def test_exp_almon(self):
         theta = np.array([-0.5, -0.1])
         true_w = np.asarray(exp_almon(theta, K))
         y, X = _simulate(true_w)
-        fit = MIDAS(method="exp_almon", n_lags=K)._fit_single_horizon(y, X)
+        fit = MIDAS(method="exp_almon", n_lags=K)._fit_single_shift(y, X)
         np.testing.assert_allclose(fit.weights, true_w, atol=self.ATOL)
 
     def test_almon(self):
         theta = np.array([1.0, -0.2])
         true_w = np.asarray(almon(theta, K))
         y, X = _simulate(true_w)
-        fit = MIDAS(method="almon", n_lags=K)._fit_single_horizon(y, X)
+        fit = MIDAS(method="almon", n_lags=K)._fit_single_shift(y, X)
         np.testing.assert_allclose(fit.weights, true_w, atol=self.ATOL)
 
     def test_beta(self):
         theta = np.array([2.0, 5.0])
         true_w = np.asarray(beta(theta, K))
         y, X = _simulate(true_w)
-        fit = MIDAS(method="beta", n_lags=K)._fit_single_horizon(y, X)
+        fit = MIDAS(method="beta", n_lags=K)._fit_single_shift(y, X)
         np.testing.assert_allclose(fit.weights, true_w, atol=self.ATOL)
 
     def test_plot_weights(self):
         y, X = _simulate(TRUE_W)
         m = MIDAS(method="almon", n_lags=K)
-        m.fits_[0] = m._fit_single_horizon(y, X)
-        fig, ax = m.plot_weights(horizon=0)
+        m.fits_[0] = m._fit_single_shift(y, X)
+        fig, ax = m.plot_weights(shift=0)
         assert fig is not None
         assert ax is not None
         # One drawn artist per lag weight (line or bar).
@@ -204,16 +204,16 @@ class TestMIDASForecast:
         """plot_forecast requires forecast() to have been called."""
         y, X = _simulate(TRUE_W)
         m = MIDAS(method="almon", n_lags=K)
-        fit = m._fit_single_horizon(y, X)
+        fit = m._fit_single_shift(y, X)
         dates = pd.date_range("2018-03-31", periods=fit.nobs, freq="QE").values
         fit.dates = dates
         fit.fitted_values = pd.Series(fit.fitted_values, index=pd.DatetimeIndex(dates))
         m.fits_[0] = fit
         # Manually set a forecasts_df_ so plot_forecast works
         m.forecasts_df_ = pd.DataFrame(
-            {"horizon": [0], "date": [pd.Timestamp("2020-01-01")], "value": [1.0]}
+            {"shift": [0], "date": [pd.Timestamp("2020-01-01")], "value": [1.0]}
         )
-        fig, ax = m.plot_forecast(horizon=0)
+        fig, ax = m.plot_forecast(shift=0)
         assert fig is not None
         assert ax is not None
         assert len(ax.lines) >= 1
@@ -230,7 +230,7 @@ class TestMIDASForecast:
             n_lags=K,
             noise=0.0,
             seed=7,
-            horizon=0,
+            shift=0,
             method="exp_almon",
             theta_true=[-0.5, -0.1],
         )
@@ -238,14 +238,14 @@ class TestMIDASForecast:
         actual = target.iloc[-1]["value"]
         held_out_date = target.iloc[-1]["date"]
 
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0]).fit(
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0]).fit(
             target_train, regressors
         )
         # Pass regressors up to the held-out target date so the
         # information set covers it (h=0 needs contemporaneous X).
         regressors_fc = regressors[regressors["date"] <= held_out_date]
         fc = m.forecast(regressors_fc)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=0.05)
 
     def test_forecast_accuracy_h4(self):
@@ -270,7 +270,7 @@ class TestMIDASForecast:
             n_lags=K,
             noise=0.0,
             seed=7,
-            horizon=H,
+            shift=H,
             method="exp_almon",
             theta_true=[-0.5, -0.1],
         )
@@ -279,14 +279,14 @@ class TestMIDASForecast:
         actual_date = target.iloc[-1]["date"]
         last_train_date = target_train.iloc[-1]["date"]
 
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[H]).fit(
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[H]).fit(
             target_train, regressors
         )
         # Pass regressors only up to the last training date, so the latest
         # available X is X_T at ``last_train_date`` (= origin T).
         regressors_fc = regressors[regressors["date"] <= last_train_date]
         fc = m.forecast(regressors_fc)
-        row = fc.loc[fc["horizon"] == H].iloc[0]
+        row = fc.loc[fc["shift"] == H].iloc[0]
         predicted = row["value"]
 
         # The model must anchor on the latest available X (X_T), not one
@@ -337,10 +337,10 @@ class TestMIDASForecast:
         actual = target.iloc[-1]["value"]
         held_out_date = target.iloc[-1]["date"]
 
-        m = MIDAS(method="almon", n_lags=K, horizons=[0]).fit(target_train, regressors)
+        m = MIDAS(method="almon", n_lags=K, shifts=[0]).fit(target_train, regressors)
         regressors_fc = regressors[regressors["date"] <= held_out_date]
         fc = m.forecast(regressors_fc)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=0.05)
 
     def test_forecast_accuracy_h4_ragged(self):
@@ -380,13 +380,13 @@ class TestMIDASForecast:
         actual = target.iloc[-1]["value"]
         last_train_date = target_train.iloc[-1]["date"]
 
-        m = MIDAS(method="almon", n_lags=K, horizons=[H]).fit(target_train, regressors)
+        m = MIDAS(method="almon", n_lags=K, shifts=[H]).fit(target_train, regressors)
         # Trim to month 2 of the quarter (matching the ragged pattern)
         # so that month_within_quarter stays consistent with training.
         ragged_cutoff = last_train_date - pd.DateOffset(months=1)
         regressors_fc = regressors[regressors["date"] <= ragged_cutoff]
         fc = m.forecast(regressors_fc)
-        predicted = fc.loc[fc["horizon"] == H, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == H, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=0.05)
 
 
@@ -405,7 +405,7 @@ class TestMIDASDataFrameFit:
 
     def test_fit_from_dataframes(self):
         target, regressors = self._make_dataframes()
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0, 1, 2]).fit(
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0, 1, 2]).fit(
             target, regressors
         )
         assert set(m.fits_.keys()) == {0, 1, 2}
@@ -416,17 +416,17 @@ class TestMIDASDataFrameFit:
 
     def test_forecast_from_dataframes(self):
         target, regressors = self._make_dataframes()
-        m = MIDAS(method="almon", n_lags=K, horizons=[0, 1, 2]).fit(target, regressors)
+        m = MIDAS(method="almon", n_lags=K, shifts=[0, 1, 2]).fit(target, regressors)
         fc = m.forecast(regressors)
-        assert list(fc.columns) == ["date", "horizon", "spec", "value", "forecast"]
+        assert list(fc.columns) == ["date", "shift", "spec", "value", "forecast"]
         assert (fc["forecast"] == fc["value"]).all()  # deprecated alias
-        assert len(fc) == 3  # one row per horizon
+        assert len(fc) == 3  # one row per shift
 
     def test_forecast_adds_gamma_and_ar_when_x_missing(self):
         m = MIDAS(
             method="almon",
             n_lags=3,
-            horizons=[0],
+            shifts=[0],
             n_ar_lags=2,
             dummy_periods=[pd.Timestamp("2020-03-31")],
         )
@@ -460,7 +460,7 @@ class TestMIDASDataFrameFit:
         )
         fc = m.forecast(regressors_fc)
 
-        predicted = float(fc.loc[fc["horizon"] == 0, "value"].iloc[0])
+        predicted = float(fc.loc[fc["shift"] == 0, "value"].iloc[0])
         # x contribution is skipped; forecast keeps alpha + gamma + AR.
         expected = 1.0 + 2.0 + (20.0 * 0.5 + 10.0 * -0.25)
         assert predicted == pytest.approx(expected)
@@ -499,17 +499,17 @@ class TestMIDASFitRecovery:
     THETA: ClassVar[list[float]] = [-0.5, -0.1]
 
     def test_fit_recovers_weights_h0(self):
-        """fit() with horizon=0 recovers known exp_almon weights."""
+        """fit() with shift=0 recovers known exp_almon weights."""
         target, regressors = sample_data(
             n_obs=500,
             n_lags=K,
             noise=0.01,
             seed=42,
-            horizon=0,
+            shift=0,
             method="exp_almon",
             theta_true=self.THETA,
         )
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0]).fit(target, regressors)
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0]).fit(target, regressors)
         true_w = np.asarray(exp_almon(np.array(self.THETA), K))
         np.testing.assert_allclose(m.fits_[0].weights, true_w, atol=self.ATOL)
 
@@ -522,26 +522,26 @@ class TestMIDASFitRecovery:
             beta_=1.0,
             noise=0.01,
             seed=42,
-            horizon=0,
+            shift=0,
             method="exp_almon",
             theta_true=self.THETA,
         )
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0]).fit(target, regressors)
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0]).fit(target, regressors)
         assert abs(m.fits_[0].alpha - 2.0) < 0.1
         assert abs(m.fits_[0].beta - 1.0) < 0.1
 
     def test_fit_recovers_weights_h1(self):
-        """fit() with horizons=[0,1] recovers weights at h=1 when DGP has lead=1."""
+        """fit() with shifts=[0,1] recovers weights at h=1 when DGP has lead=1."""
         target, regressors = sample_data(
             n_obs=500,
             n_lags=K,
             noise=0.01,
             seed=42,
-            horizon=1,
+            shift=1,
             method="exp_almon",
             theta_true=self.THETA,
         )
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0, 1]).fit(target, regressors)
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0, 1]).fit(target, regressors)
         true_w = np.asarray(exp_almon(np.array(self.THETA), K))
         # h=1 should recover the known weights
         np.testing.assert_allclose(m.fits_[1].weights, true_w, atol=self.ATOL)
@@ -553,13 +553,13 @@ class TestMIDASFitRecovery:
             n_lags=K,
             noise=0.01,
             seed=42,
-            horizon=1,
+            shift=1,
             method="exp_almon",
             theta_true=self.THETA,
         )
-        m = MIDAS(method="exp_almon", n_lags=K, horizons=[0, 1]).fit(target, regressors)
+        m = MIDAS(method="exp_almon", n_lags=K, shifts=[0, 1]).fit(target, regressors)
         true_w = np.asarray(exp_almon(np.array(self.THETA), K))
-        # h=0 should NOT recover the weights (wrong horizon)
+        # h=0 should NOT recover the weights (wrong shift)
         assert np.max(np.abs(m.fits_[0].weights - true_w)) > 0.1
 
     @pytest.mark.parametrize(
@@ -581,7 +581,7 @@ class TestMIDASFitRecovery:
             method=method,
             theta_true=theta,
         )
-        m = MIDAS(method=method, n_lags=K, horizons=[0], estimator=estimator).fit(
+        m = MIDAS(method=method, n_lags=K, shifts=[0], estimator=estimator).fit(
             target, regressors
         )
         from nowcast_midas.temporal_weights import get_weights
@@ -608,7 +608,7 @@ class TestMIDASDummy:
             n_lags=K,
             noise=0.01,
             seed=seed,
-            horizon=0,
+            shift=0,
             method=method,
             theta_true=theta_true,
         )
@@ -635,7 +635,7 @@ class TestMIDASDummy:
         m = MIDAS(
             method="almon",
             n_lags=K,
-            horizons=[0],
+            shifts=[0],
             dummy_periods=list(self.DUMMY_PERIODS),
         ).fit(target, regressors)
         fit = m.fits_[0]
@@ -671,7 +671,7 @@ class TestMIDASDummy:
         m = MIDAS(
             method="exp_almon",
             n_lags=K,
-            horizons=[0],
+            shifts=[0],
             dummy_periods=list(self.DUMMY_PERIODS),
         ).fit(target, regressors)
         fit = m.fits_[0]
@@ -705,7 +705,7 @@ class TestMIDASDummy:
             method="almon", theta_true=theta
         )
 
-        m = MIDAS(method="almon", n_lags=K, horizons=[0]).fit(target, regressors)
+        m = MIDAS(method="almon", n_lags=K, shifts=[0]).fit(target, regressors)
         # Without dummies, alpha is pulled away from the true value
         assert abs(m.fits_[0].alpha - self.TRUE_ALPHA) > self.ATOL, (
             "Outliers should distort intercept when no dummies used"
@@ -720,12 +720,12 @@ class TestMIDASDummy:
         m = MIDAS(
             method="almon",
             n_lags=K,
-            horizons=[0],
+            shifts=[0],
             dummy_periods=list(self.DUMMY_PERIODS),
         ).fit(target, regressors)
 
         fc = m.forecast(regressors)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         # Forecast date is outside dummy period; should be close to true alpha
         assert abs(predicted - self.TRUE_ALPHA) < 2.0, (
             f"Forecast looks contaminated by dummy: {predicted}"
@@ -738,8 +738,8 @@ class TestMIDASDummy:
 class TestMIDASARLags:
     """Exact-recovery and forecast tests for the n_ar_lags feature."""
 
-    @pytest.mark.parametrize("horizon", [0, 3])
-    def test_ols_almon_exact_recovery(self, horizon):
+    @pytest.mark.parametrize("shift", [0, 3])
+    def test_ols_almon_exact_recovery(self, shift):
         """OLS-MIDAS (almon) with zero noise must recover alpha, weights, phi."""
         n_lags = 4
         theta_true = np.array([1.0, -0.2])
@@ -754,7 +754,7 @@ class TestMIDASARLags:
             beta_=beta_true,
             noise=0.0,
             seed=0,
-            horizon=horizon,
+            shift=shift,
             method="almon",
             theta_true=theta_true,
             n_ar_lags=len(phi_true),
@@ -766,11 +766,11 @@ class TestMIDASARLags:
             n_lags=n_lags,
             n_pars_weights=len(theta_true),
             estimator="ols",
-            horizons=[horizon],
+            shifts=[shift],
             n_ar_lags=len(phi_true),
         )
         model.fit(target, regressors)
-        fit = model.fits_[horizon]
+        fit = model.fits_[shift]
 
         true_weights = almon(np.array(theta_true), n_lags)
         true_weights = np.asarray(true_weights)
@@ -781,8 +781,8 @@ class TestMIDASARLags:
         )
         np.testing.assert_allclose(fit.phi, phi_true, atol=1e-8)
 
-    @pytest.mark.parametrize("horizon", [0, 3])
-    def test_forecast_matches_dgp(self, horizon):
+    @pytest.mark.parametrize("shift", [0, 3])
+    def test_forecast_matches_dgp(self, shift):
         """The OOS forecast must reproduce the actual full-DGP value."""
         n_lags = 4
         target_full, regressors = sample_data(
@@ -790,21 +790,21 @@ class TestMIDASARLags:
             n_lags=n_lags,
             noise=0.0,
             seed=1,
-            horizon=horizon,
+            shift=shift,
             method="almon",
             theta_true=np.array([1.0, -0.2]),
             n_ar_lags=2,
             phi_true=np.array([0.3, -0.1]),
         )
 
-        # Train on all but the last (horizon + 1) target points.
-        train = target_full.iloc[: len(target_full) - (horizon + 1)].copy()
+        # Train on all but the last (shift + 1) target points.
+        train = target_full.iloc[: len(target_full) - (shift + 1)].copy()
         model = MIDAS(
             method="almon",
             n_lags=n_lags,
             n_pars_weights=2,
             estimator="ols",
-            horizons=[horizon],
+            shifts=[shift],
             n_ar_lags=2,
         )
         model.fit(train, regressors)
@@ -817,9 +817,9 @@ class TestMIDASARLags:
         # Filter regressors to have max date = info_date
         regressors_fc = regressors.loc[regressors["date"] <= info_date].copy()
         fc = model.forecast(regressors_fc)
-        predicted = float(fc.loc[fc["horizon"] == horizon, "value"].iloc[0])
+        predicted = float(fc.loc[fc["shift"] == shift, "value"].iloc[0])
 
-        actual_date = info_date + pd.DateOffset(months=3 * horizon)
+        actual_date = info_date + pd.DateOffset(months=3 * shift)
         actual = float(
             target_full.loc[target_full["date"] == actual_date, "value"].iloc[0]
         )
@@ -830,23 +830,23 @@ class TestMIDASForecastDecomp:
     """Forecast decomposition: contributions must sum to the forecast value."""
 
     def test_columns_and_sum_to_forecast(self):
-        """Plain almon MIDAS: per-horizon contributions sum to the forecast."""
+        """Plain almon MIDAS: per-shift contributions sum to the forecast."""
         target, regressors = sample_data(n_obs=80, n_lags=K, seed=99)
-        m = MIDAS(method="almon", n_lags=K, horizons=[0, 1, 2]).fit(target, regressors)
+        m = MIDAS(method="almon", n_lags=K, shifts=[0, 1, 2]).fit(target, regressors)
 
         fc = m.forecast(regressors)
         decomp = m.forecast_decomp(regressors, regressor_name="x_m")
 
         assert list(decomp.columns) == [
-            "horizon",
+            "shift",
             "date",
             "component",
             "contribution",
             "weight",
         ]
         for h in [0, 1, 2]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-9)
 
         # intercept carries weight 1.0; the MIDAS block weight is NaN.
@@ -867,7 +867,7 @@ class TestMIDASForecastDecomp:
             n_ar_lags=2,
             phi_true=np.array([0.3, -0.1]),
         )
-        m = MIDAS(method="almon", n_lags=4, horizons=[0, 1], n_ar_lags=2).fit(
+        m = MIDAS(method="almon", n_lags=4, shifts=[0, 1], n_ar_lags=2).fit(
             target, regressors
         )
 
@@ -877,8 +877,8 @@ class TestMIDASForecastDecomp:
         components = set(decomp["component"])
         assert {"ar_lag1", "ar_lag2"}.issubset(components)
         for h in [0, 1]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-8)
 
     def test_dummy_and_ar_components_when_x_missing(self):
@@ -887,7 +887,7 @@ class TestMIDASForecastDecomp:
         m = MIDAS(
             method="almon",
             n_lags=3,
-            horizons=[0],
+            shifts=[0],
             n_ar_lags=2,
             dummy_periods=[forecast_date],
         )
@@ -921,6 +921,6 @@ class TestMIDASForecastDecomp:
         assert "x_m" not in components and "X" not in components
         assert {"intercept", "dummy_0", "ar_lag1", "ar_lag2"}.issubset(components)
 
-        s = decomp.loc[decomp["horizon"] == 0, "contribution"].sum()
-        f = float(fc.loc[fc["horizon"] == 0, "value"].iloc[0])
+        s = decomp.loc[decomp["shift"] == 0, "contribution"].sum()
+        f = float(fc.loc[fc["shift"] == 0, "value"].iloc[0])
         np.testing.assert_allclose(s, f, atol=1e-12)

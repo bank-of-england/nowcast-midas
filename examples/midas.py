@@ -21,7 +21,7 @@ def main() -> None:
         method="almon",
         n_lags=6,
         estimator="ols",
-        horizons=[0, 1],
+        shifts=[0, 1],
         dummy_periods=[outlier_date],
     )
     monthly_1 = regressors_train[regressors_train["variable"] == "monthly_1"]
@@ -35,7 +35,7 @@ def main() -> None:
             VariableSpec("monthly_2", method="almon", n_lags=6),
             VariableSpec("quarterly_1", frequency="QE", n_lags=1),
         ],
-        horizons=[0, 1],
+        shifts=[0, 1],
     )
     multi.fit(
         target_train[["date", "value"]],

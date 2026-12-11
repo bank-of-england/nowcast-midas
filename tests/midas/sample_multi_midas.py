@@ -48,7 +48,7 @@ class MultiVintage:
     regressors: pd.DataFrame
     target_train: pd.DataFrame
     common_origin_date: pd.Timestamp
-    horizon: int
+    shift: int
     expected_blocks: dict[str, np.ndarray]
     expected_valid_rows: np.ndarray
     expected_coefficients: dict[str, np.ndarray]
@@ -267,8 +267,8 @@ def sample_multi_midas(
         activity_weights = activity_theta[0] + activity_theta[1] * lag
     base_coefficients = survey_scale * base_weights
     activity_coefficients = activity_scale * activity_weights
-    horizon_coefficients = 0.8 * base_coefficients
-    activity_horizon_coefficients = 0.8 * activity_coefficients
+    shift_coefficients = 0.8 * base_coefficients
+    activity_shift_coefficients = 0.8 * activity_coefficients
 
     survey_signals = {
         quarter: float(rng.normal())
@@ -290,8 +290,7 @@ def sample_multi_midas(
         quarter: float(row @ base_coefficients) for quarter, row in survey_rows.items()
     }
     survey_h1 = {
-        quarter: float(row @ horizon_coefficients)
-        for quarter, row in survey_rows.items()
+        quarter: float(row @ shift_coefficients) for quarter, row in survey_rows.items()
     }
 
     activity_signals: dict[pd.Period, float] = {}
@@ -359,7 +358,7 @@ def sample_multi_midas(
         for quarter, row in activity_target_rows.items()
     }
     activity_h1 = {
-        quarter: float(row @ activity_horizon_coefficients)
+        quarter: float(row @ activity_shift_coefficients)
         for quarter, row in activity_rows.items()
     }
     if start_lag == 0:
@@ -387,7 +386,7 @@ def sample_multi_midas(
             for quarter, row in survey_rows.items()
         }
         survey_h1 = {
-            quarter: float(row @ horizon_coefficients)
+            quarter: float(row @ shift_coefficients)
             for quarter, row in survey_rows.items()
         }
 
@@ -419,7 +418,7 @@ def sample_multi_midas(
             scale=survey_scale,
             effective_coefficients={
                 0: base_coefficients,
-                1: horizon_coefficients,
+                1: shift_coefficients,
             },
         ),
         "activity": MultiVariableTruth(
@@ -432,7 +431,7 @@ def sample_multi_midas(
             scale=activity_scale,
             effective_coefficients={
                 0: activity_coefficients,
-                1: activity_horizon_coefficients,
+                1: activity_shift_coefficients,
             },
         ),
     }
@@ -445,14 +444,14 @@ def sample_multi_midas(
         latent_parts.append(data)
 
     quarterly_values = None
-    quarterly_horizon_scale = 0.9
+    quarterly_shift_scale = 0.9
     if include_quarterly:
         quarterly_dates = pd.date_range("2016-03-31", "2024-03-31", freq="QE")
         quarterly_values = np.empty(len(quarterly_dates), dtype=float)
         quarterly_values[0] = rng.normal()
         for index in range(1, len(quarterly_values)):
             quarterly_values[index] = (
-                quarterly_horizon_scale * quarterly_values[index - 1]
+                quarterly_shift_scale * quarterly_values[index - 1]
             )
         quarterly = pd.DataFrame({"date": quarterly_dates, "value": quarterly_values})
         quarterly["variable"] = "quarterly"
@@ -472,7 +471,7 @@ def sample_multi_midas(
             scale=1.0,
             effective_coefficients={
                 0: quarterly_truth,
-                1: quarterly_horizon_scale * quarterly_truth,
+                1: quarterly_shift_scale * quarterly_truth,
             },
         )
 
@@ -533,7 +532,7 @@ def sample_multi_midas(
         dummy_periods=dummy_periods,
         dummy_coefficients=dummy_coefficients,
         common_origin_equation=(
-            "target quarter = common origin quarter + horizon; "
+            "target quarter = common origin quarter + shift; "
             "each variable block uses its latest finite release"
         ),
     )
@@ -576,23 +575,23 @@ def sample_multi_midas(
             for spec in variables
         ]
         common_origin = max(latest_dates)
-        horizon = (
+        shift = (
             truth.target_date.to_period("Q").ordinal
             - common_origin.to_period("Q").ordinal
         )
         expected_coefficients = {}
         if start_lag:
-            horizon_origins = target_dates[:-2] if horizon == 1 else target_dates[:-1]
+            shift_origins = target_dates[:-2] if shift == 1 else target_dates[:-1]
             target_start = int(
                 np.flatnonzero(all_quarters == target_dates[0].to_period("Q"))[0]
             )
-            component_start = target_start + horizon
+            component_start = target_start + shift
             component_values = {
                 "survey": start_lag_signals["survey"][
-                    component_start : component_start + len(horizon_origins)
+                    component_start : component_start + len(shift_origins)
                 ],
                 "activity": start_lag_signals["activity"][
-                    component_start : component_start + len(horizon_origins)
+                    component_start : component_start + len(shift_origins)
                 ],
             }
             for variable in ("survey", "activity"):
@@ -609,7 +608,7 @@ def sample_multi_midas(
                 }[variable]
                 stage_source = source.loc[source["date"] <= latest]
                 stage_rows = _monthly_rows(
-                    pd.Series(horizon_origins),
+                    pd.Series(shift_origins),
                     stage_source,
                     n_lags,
                     start_lag,
@@ -622,7 +621,7 @@ def sample_multi_midas(
         else:
             expected_coefficients = {
                 spec.variable: variable_truths[spec.variable].effective_coefficients[
-                    horizon
+                    shift
                 ]
                 for spec in variables
             }
@@ -645,7 +644,7 @@ def sample_multi_midas(
                 )
             coefficients = expected_coefficients[spec.variable]
             forecast_value += float(block @ coefficients)
-        forecast_date = (common_origin.to_period("Q") + horizon).end_time.normalize()
+        forecast_date = (common_origin.to_period("Q") + shift).end_time.normalize()
         if forecast_date in dummy_periods:
             forecast_value += float(dummy_coefficients[0])
         vintages.append(
@@ -655,7 +654,7 @@ def sample_multi_midas(
                 regressors=regressors,
                 target_train=target.iloc[:-1].copy(),
                 common_origin_date=common_origin,
-                horizon=horizon,
+                shift=shift,
                 expected_blocks=expected_blocks,
                 expected_valid_rows=valid[:-1],
                 expected_coefficients=expected_coefficients,

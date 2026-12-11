@@ -57,15 +57,15 @@ def _make_single_var_data(
     n_quarters=80,
     noise=1e-10,
     seed=42,
-    horizon=0,
+    shift=0,
 ):
     """Generate target + single monthly regressor using sample_combo_data."""
     target, regressors, info = sample_combo_data(
-        n_quarters=n_quarters + horizon + 1,
+        n_quarters=n_quarters + shift + 1,
         n_lags=n_lags,
         noise=noise,
         seed=seed,
-        horizon=horizon,
+        shift=shift,
         method=method,
         monthly_vars=["x_m"],
         quarterly_vars=[],
@@ -81,15 +81,15 @@ def _make_multi_var_data(
     n_quarters=80,
     noise=1e-10,
     seed=42,
-    horizon=0,
+    shift=0,
 ):
     """Generate target + multiple monthly regressors."""
     target, regressors, info = sample_combo_data(
-        n_quarters=n_quarters + horizon + 1,
+        n_quarters=n_quarters + shift + 1,
         n_lags=n_lags,
         noise=noise,
         seed=seed,
-        horizon=horizon,
+        shift=shift,
         method=method,
         monthly_vars=["PMI", "IP"],
         quarterly_vars=[],
@@ -144,16 +144,16 @@ class TestSingleIndicatorEquivalence:
     """
 
     @pytest.mark.parametrize("method", ["almon", "unrestricted"])
-    @pytest.mark.parametrize("horizon", [0, 1, 2])
-    def test_ols_equivalence(self, method, horizon):
+    @pytest.mark.parametrize("shift", [0, 1, 2])
+    def test_ols_equivalence(self, method, shift):
         """OLS paths of MIDAS and MultiMIDAS produce identical results."""
         n_lags = 6
         # DGP always uses 'almon'; the estimator method is what we test.
         target, regressors, _ = _make_single_var_data(
-            method="almon", n_lags=n_lags, horizon=horizon
+            method="almon", n_lags=n_lags, shift=shift
         )
-        # Trim to fit-only sample (drop last horizon+1 quarters)
-        N_FIT = len(target) - (horizon + 1)
+        # Trim to fit-only sample (drop last shift+1 quarters)
+        N_FIT = len(target) - (shift + 1)
         target_fit = target.iloc[:N_FIT].copy()
 
         # --- MIDAS (single variable) ---
@@ -167,7 +167,7 @@ class TestSingleIndicatorEquivalence:
             n_lags=n_lags,
             n_pars_weights=2,
             estimator="ols",
-            horizons=[horizon],
+            shifts=[shift],
         )
         midas.fit(target_fit[["date", "value"]], reg_single)
 
@@ -185,12 +185,12 @@ class TestSingleIndicatorEquivalence:
             method=method,
             n_lags=n_lags,
             n_pars_weights=2,
-            horizons=[horizon],
+            shifts=[shift],
         )
         multi.fit(target_fit[["date", "value"]], reg_multi)
 
-        fit_m = midas.fits_[horizon]
-        fit_mm = multi.fits_[horizon]
+        fit_m = midas.fits_[shift]
+        fit_mm = multi.fits_[shift]
 
         # Intercept
         np.testing.assert_allclose(fit_mm.alpha, fit_m.alpha, atol=1e-10)
@@ -234,7 +234,7 @@ class TestMultiMIDASWeightRecovery:
             method="almon",
             n_lags=6,
             n_pars_weights=2,
-            horizons=[0],
+            shifts=[0],
         )
         reg_df = regressors.loc[
             regressors["variable"].isin(["PMI", "IP"]),
@@ -254,7 +254,7 @@ class TestMultiMIDASWeightRecovery:
                 VariableSpec("PMI", method="almon", n_lags=6, n_pars_weights=2),
                 VariableSpec("IP", method="almon", n_lags=6, n_pars_weights=3),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         reg_df = regressors.loc[
             regressors["variable"].isin(["PMI", "IP"]),
@@ -484,7 +484,7 @@ def test_combo_source_names_with_multi_midas_spec():
 def _fit_sample_vintage(sample, vintage, *, include_dummy=False):
     model = MultiMIDAS(
         variables=list(sample.truth.variables),
-        horizons=[vintage.horizon],
+        shifts=[vintage.shift],
         dummy_periods=(list(sample.truth.dummy_periods) if include_dummy else None),
     )
     model.fit(vintage.target_train, vintage.regressors)
@@ -533,12 +533,12 @@ def test_common_origin_rule_is_independent_of_variable_latest_dates():
             for variable in ("survey", "activity")
         ]
         expected_origin = max(pd.Timestamp(date) for date in latest_dates)
-        expected_horizon = (
+        expected_shift = (
             sample.truth.target_date.to_period("Q").ordinal
             - expected_origin.to_period("Q").ordinal
         )
         assert vintage.common_origin_date == expected_origin
-        assert vintage.horizon == expected_horizon
+        assert vintage.shift == expected_shift
 
 
 def test_sampler_supports_compact_lag_count_and_start_lag_coverage():
@@ -577,10 +577,10 @@ def test_start_lag_target_and_forecast_recovery_at_latest_vintage():
     for vintage in sample.vintages:
         assert np.isfinite(vintage.independent_forecast)
         model = _fit_sample_vintage(sample, vintage)
-        fit = model.fits_[vintage.horizon]
+        fit = model.fits_[vintage.shift]
         expected_valid = vintage.expected_valid_rows
-        source_valid = expected_valid[: len(expected_valid) - vintage.horizon]
-        expected_dates = vintage.target_train["date"].to_numpy()[vintage.horizon :][
+        source_valid = expected_valid[: len(expected_valid) - vintage.shift]
+        expected_dates = vintage.target_train["date"].to_numpy()[vintage.shift :][
             source_valid
         ]
 
@@ -632,7 +632,7 @@ def test_fit_excludes_infinite_values_from_complete_cases(block):
 
     model = MultiMIDAS(
         variables=list(sample.truth.variables),
-        horizons=[0],
+        shifts=[0],
         n_ar_lags=n_ar_lags,
     )
     model.fit(target, regressors)
@@ -693,7 +693,7 @@ def test_decomposition_is_empty_when_fitted_parameters_are_nonfinite():
     sample = sample_multi_midas()
     vintage = sample.vintages[-1]
     model = _fit_sample_vintage(sample, vintage)
-    model.fits_[vintage.horizon].alpha = np.inf
+    model.fits_[vintage.shift].alpha = np.inf
 
     forecast = model.forecast(vintage.regressors).iloc[0]
     decomposition = model.forecast_decomp(vintage.regressors)
@@ -720,9 +720,7 @@ def test_production_design_blocks_match_independent_blocks():
         captured_quarterly.append(block)
         return block
 
-    model = MultiMIDAS(
-        variables=list(sample.truth.variables), horizons=[vintage.horizon]
-    )
+    model = MultiMIDAS(variables=list(sample.truth.variables), shifts=[vintage.shift])
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(multi_midas_module, "_build_lag_matrix", capture_monthly)
     monkeypatch.setattr(
@@ -752,9 +750,9 @@ def test_incomplete_joint_rows_are_dropped():
     for vintage in sample.vintages:
         model = _fit_sample_vintage(sample, vintage)
         expected_valid = vintage.expected_valid_rows
-        source_valid = expected_valid[vintage.horizon :]
+        source_valid = expected_valid[vintage.shift :]
         np.testing.assert_array_equal(model.valid_mask_, expected_valid)
-        assert model.fits_[vintage.horizon].nobs == int(source_valid.sum())
+        assert model.fits_[vintage.shift].nobs == int(source_valid.sum())
 
 
 def test_missing_calendar_periods_are_not_compressed():
@@ -776,12 +774,12 @@ def test_joint_parameters_match_truth_at_each_stage(method):
 
     for vintage in sample.vintages:
         model = _fit_sample_vintage(sample, vintage)
-        fit = model.fits_[vintage.horizon]
+        fit = model.fits_[vintage.shift]
         np.testing.assert_allclose(fit.alpha, sample.truth.alpha, atol=2e-5)
         for variable in ("survey", "activity"):
             variable_fit = fit.variable_fits[variable]
             expected = sample.truth.variables_truth[variable].effective_coefficients[
-                vintage.horizon
+                vintage.shift
             ]
             np.testing.assert_allclose(
                 variable_fit.beta * variable_fit.weights, expected, atol=2e-5
@@ -793,10 +791,10 @@ def test_exp_almon_parameters_match_truth_at_each_stage():
 
     for vintage in sample.vintages:
         model = _fit_sample_vintage(sample, vintage)
-        fit = model.fits_[vintage.horizon]
+        fit = model.fits_[vintage.shift]
         for variable in ("survey", "activity"):
             expected = sample.truth.variables_truth[variable].effective_coefficients[
-                vintage.horizon
+                vintage.shift
             ]
             np.testing.assert_allclose(
                 fit.variable_fits[variable].beta * fit.variable_fits[variable].weights,
@@ -810,10 +808,10 @@ def test_beta_parameters_match_truth_at_each_stage():
 
     for vintage in sample.vintages:
         model = _fit_sample_vintage(sample, vintage)
-        fit = model.fits_[vintage.horizon]
+        fit = model.fits_[vintage.shift]
         for variable in ("survey", "activity"):
             expected = sample.truth.variables_truth[variable].effective_coefficients[
-                vintage.horizon
+                vintage.shift
             ]
             np.testing.assert_allclose(
                 fit.variable_fits[variable].beta * fit.variable_fits[variable].weights,
@@ -841,18 +839,16 @@ def test_mixed_monthly_and_quarterly_parameters_match_truth():
     sample = sample_multi_midas(include_quarterly=True)
     vintage = sample.vintages[-1]
     model = _fit_sample_vintage(sample, vintage)
-    fit = model.fits_[vintage.horizon]
+    fit = model.fits_[vintage.shift]
 
     np.testing.assert_allclose(
         fit.variable_fits["survey"].weights,
-        sample.truth.variables_truth["survey"].effective_coefficients[vintage.horizon],
+        sample.truth.variables_truth["survey"].effective_coefficients[vintage.shift],
         atol=2e-5,
     )
     np.testing.assert_allclose(
         fit.variable_fits["quarterly"].weights,
-        sample.truth.variables_truth["quarterly"].effective_coefficients[
-            vintage.horizon
-        ],
+        sample.truth.variables_truth["quarterly"].effective_coefficients[vintage.shift],
         atol=2e-5,
     )
 
@@ -862,10 +858,10 @@ def test_mixed_parameters_and_availability_match_at_each_vintage():
 
     for vintage in sample.vintages:
         model = _fit_sample_vintage(sample, vintage)
-        fit = model.fits_[vintage.horizon]
+        fit = model.fits_[vintage.shift]
         for variable in ("survey", "activity", "quarterly"):
             expected = sample.truth.variables_truth[variable].effective_coefficients[
-                vintage.horizon
+                vintage.shift
             ]
             np.testing.assert_allclose(
                 fit.variable_fits[variable].weights,
@@ -941,7 +937,7 @@ def test_joint_forecast_decomposition_sums_to_forecast():
 
     forecast = model.forecast(vintage.regressors).iloc[0]
     decomposition = model.forecast_decomp(vintage.regressors)
-    assert set(decomposition["horizon"]) == {vintage.horizon}
+    assert set(decomposition["shift"]) == {vintage.shift}
     assert set(pd.to_datetime(decomposition["date"])) == {sample.truth.target_date}
     np.testing.assert_allclose(
         decomposition["contribution"].sum(), forecast["value"], atol=1e-9
@@ -953,14 +949,14 @@ def test_joint_forecast_decomposition_sums_to_forecast():
 # ===========================================================================
 
 
-def _make_mixed_data(n_quarters=80, noise=1e-10, seed=42, horizon=0):
+def _make_mixed_data(n_quarters=80, noise=1e-10, seed=42, shift=0):
     """Generate target + monthly PMI + quarterly UNEMP regressors."""
     target, regressors, info = sample_combo_data(
-        n_quarters=n_quarters + horizon + 1,
+        n_quarters=n_quarters + shift + 1,
         n_lags=6,
         noise=noise,
         seed=seed,
-        horizon=horizon,
+        shift=shift,
         method="almon",
         monthly_vars=["PMI"],
         quarterly_vars=["UNEMP"],
@@ -984,7 +980,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1005,7 +1001,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1023,7 +1019,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="exp_almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1037,7 +1033,7 @@ class TestQuarterlyRegressors:
             n_lags=6,
             noise=1e-10,
             seed=42,
-            horizon=0,
+            shift=0,
             method="almon",
             monthly_vars=["PMI", "IP"],
             quarterly_vars=["UNEMP"],
@@ -1053,7 +1049,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("IP", method="almon", n_lags=6, n_pars_weights=2),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1079,7 +1075,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1110,7 +1106,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fc = multi.forecast(reg_df)
@@ -1129,7 +1125,7 @@ class TestQuarterlyRegressors:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=2),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1146,7 +1142,7 @@ class TestQuarterlyRegressors:
             variables=[
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1206,7 +1202,7 @@ class TestMultiMIDASExactRecovery:
                 VariableSpec("IP", method="almon", n_lags=6, n_pars_weights=2),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1244,7 +1240,7 @@ class TestMultiMIDASExactRecovery:
                 VariableSpec("PMI", method="exp_almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
         fit = multi.fits_[0]
@@ -1281,13 +1277,13 @@ class TestMultiMIDASExactRecovery:
                 VariableSpec("IP", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         reg_df = regressors[["date", "variable", "value"]]
         multi.fit(target_train[["date", "value"]], reg_df)
         reg_fc = reg_df[reg_df["date"] <= held_out_date]
         fc = multi.forecast(reg_fc)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=self.ATOL_FC)
 
     def test_forecast_accuracy_nls(self):
@@ -1312,13 +1308,13 @@ class TestMultiMIDASExactRecovery:
                 VariableSpec("PMI", method="exp_almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         reg_df = regressors[["date", "variable", "value"]]
         multi.fit(target_train[["date", "value"]], reg_df)
         reg_fc = reg_df[reg_df["date"] <= held_out_date]
         fc = multi.forecast(reg_fc)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=self.ATOL_FC)
 
 
@@ -1375,9 +1371,9 @@ class TestMultiMIDASRaggedEdge:
 
         reg_multi = reg.assign(variable="x")[["date", "variable", "value"]]
 
-        midas = MIDAS(method="almon", n_lags=n_lags, horizons=[0, 1]).fit(target, reg)
+        midas = MIDAS(method="almon", n_lags=n_lags, shifts=[0, 1]).fit(target, reg)
         multi = MultiMIDAS(
-            variables=["x"], method="almon", n_lags=n_lags, horizons=[0, 1]
+            variables=["x"], method="almon", n_lags=n_lags, shifts=[0, 1]
         ).fit(target[["date", "value"]], reg_multi)
 
         fc_m = midas.forecast(reg)
@@ -1441,7 +1437,7 @@ class TestMultiMIDASRaggedEdge:
         held_out_date = target.iloc[-1]["date"]
 
         multi = MultiMIDAS(
-            variables=["PMI", "IP"], method="almon", n_lags=n_lags, horizons=[0]
+            variables=["PMI", "IP"], method="almon", n_lags=n_lags, shifts=[0]
         )
         multi.fit(target_train[["date", "value"]], reg_long)
 
@@ -1450,7 +1446,7 @@ class TestMultiMIDASRaggedEdge:
 
         reg_fc = reg_long[reg_long["date"] <= held_out_date]
         fc = multi.forecast(reg_fc)
-        predicted = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        predicted = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(predicted, actual, atol=1e-6)
 
 
@@ -1465,7 +1461,7 @@ class TestMultiMIDASForecastDecomp:
             ["date", "variable", "value"],
         ]
         multi = MultiMIDAS(
-            variables=["PMI", "IP"], method="almon", n_lags=6, horizons=[0, 1, 2]
+            variables=["PMI", "IP"], method="almon", n_lags=6, shifts=[0, 1, 2]
         )
         multi.fit(target[["date", "value"]], reg_df)
 
@@ -1473,7 +1469,7 @@ class TestMultiMIDASForecastDecomp:
         decomp = multi.forecast_decomp(reg_df)
 
         assert list(decomp.columns) == [
-            "horizon",
+            "shift",
             "date",
             "component",
             "contribution",
@@ -1481,8 +1477,8 @@ class TestMultiMIDASForecastDecomp:
         ]
         assert {"intercept", "PMI", "IP"}.issubset(set(decomp["component"]))
         for h in [0, 1, 2]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-8)
 
     def test_sum_to_forecast_mixed_frequency(self):
@@ -1497,7 +1493,7 @@ class TestMultiMIDASForecastDecomp:
                 VariableSpec("PMI", method="almon", n_lags=6),
                 VariableSpec("UNEMP", frequency="QE", n_lags=1),
             ],
-            horizons=[0],
+            shifts=[0],
         )
         multi.fit(target[["date", "value"]], reg_df)
 
@@ -1510,6 +1506,6 @@ class TestMultiMIDASForecastDecomp:
         assert decomp.loc[decomp["component"] == "UNEMP", "weight"].isna().all()
         assert (decomp.loc[decomp["component"] == "intercept", "weight"] == 1.0).all()
 
-        s = decomp.loc[decomp["horizon"] == 0, "contribution"].sum()
-        f = fc.loc[fc["horizon"] == 0, "value"].iloc[0]
+        s = decomp.loc[decomp["shift"] == 0, "contribution"].sum()
+        f = fc.loc[fc["shift"] == 0, "value"].iloc[0]
         np.testing.assert_allclose(s, f, atol=1e-8)

@@ -55,7 +55,7 @@ class _ComboPlots:
         """Return dates aligned with the stored weights for a combination."""
         spec = next(s for s in self._combo_specs_flat if s.name == combo_name)
         source_df = pd.DataFrame(
-            {src: self.fitted_[src][horizon] for src in spec.source_names}
+            {src: self._source_fitted(src, horizon) for src in spec.source_names}
         )
         source_df = _filter_sources(source_df, spec.minimum_sample_size)
         return source_df.index
@@ -78,9 +78,10 @@ class _ComboPlots:
         # Resolve each name to a Series aligned with the target index.
         series: list[tuple[str, pd.Series]] = []
         for name in all_names:
-            if name not in self.fitted_ or horizon not in self.fitted_[name]:
+            key = self._source_fit_key(name, horizon)
+            if key is None or key not in self.fitted_.get(name, {}):
                 continue
-            raw = self.fitted_[name][horizon]
+            raw = self.fitted_[name][key]
             fitted = (
                 raw
                 if isinstance(raw, pd.Series)
@@ -349,9 +350,10 @@ class _ComboPlots:
         # --- in-sample fitted series ---
         fitted_series: list[tuple[str, pd.Series]] = []
         for name in all_names:
-            if name not in self.fitted_ or horizon not in self.fitted_[name]:
+            key = self._source_fit_key(name, horizon)
+            if key is None or key not in self.fitted_.get(name, {}):
                 continue
-            raw = self.fitted_[name][horizon]
+            raw = self.fitted_[name][key]
             s = (
                 raw
                 if isinstance(raw, pd.Series)

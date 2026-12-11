@@ -15,11 +15,11 @@ class _MIDASPlots:
 
     def _plot_fit_single(
         self,
-        horizon: int,
+        shift: int,
         ax: plt.Axes,
     ) -> None:
-        """Plot actual vs fitted for one horizon onto an existing Axes."""
-        fit = self.fits_[horizon]
+        """Plot actual vs fitted for one shift onto an existing Axes."""
+        fit = self.fits_[shift]
         x = fit.dates if fit.dates is not None else np.arange(fit.nobs)
         fv = fit.fitted_values
         y = fit.y
@@ -40,24 +40,24 @@ class _MIDASPlots:
             alpha=0.15,
             label="±2 SE",
         )
-        ax.set_title(f"Actual vs Fitted (h={horizon})")
+        ax.set_title(f"Actual vs Fitted (shift={shift})")
         ax.legend()
         _thin_xticklabels(ax)
 
     def plot_fit(
         self,
-        horizon: int | None = None,
+        shift: int | None = None,
         ax: plt.Axes | None = None,
     ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
         """Plot actual vs fitted values with a ±2 SE band.
 
         Parameters
         ----------
-        horizon : int | None
-            Which horizon to plot.  When ``None`` (default) all fitted
-            horizons are plotted in a vertically stacked figure.
+        shift : int | None
+            Which shift to plot.  When ``None`` (default) all fitted
+            shifts are plotted in a vertically stacked figure.
         ax : plt.Axes | None
-            Only used when a single *horizon* is specified.
+            Only used when a single *shift* is specified.
 
         Returns
         -------
@@ -72,31 +72,31 @@ class _MIDASPlots:
         if not self.fits_:
             raise RuntimeError("Model is not fitted.")
 
-        # --- single horizon ---
-        if horizon is not None:
+        # --- single shift ---
+        if shift is not None:
             if ax is None:
                 fig, ax = plt.subplots(figsize=(10, 4))
             else:
                 fig = ax.get_figure()
-            self._plot_fit_single(horizon, ax)
+            self._plot_fit_single(shift, ax)
             _apply_boe_style(fig, ax)
             return fig, ax
 
-        # --- all horizons, stacked vertically ---
-        horizons = sorted(self.fits_.keys())
-        n = len(horizons)
+        # --- all shifts, stacked vertically ---
+        shifts = sorted(self.fits_.keys())
+        n = len(shifts)
         fig, axes = plt.subplots(n, 1, figsize=(10, 4 * n), sharex=False)
         if n == 1:
             axes = np.array([axes])
-        for h, axis in zip(horizons, axes):
-            self._plot_fit_single(h, axis)
+        for fitted_shift, axis in zip(shifts, axes):
+            self._plot_fit_single(fitted_shift, axis)
         fig.tight_layout()
         _apply_boe_style(fig, axes)
         return fig, axes
 
-    def _plot_weights_single(self, horizon: int, ax: plt.Axes) -> None:
-        """Plot lag weights for one horizon onto an existing Axes."""
-        fit = self.fits_[horizon]
+    def _plot_weights_single(self, shift: int, ax: plt.Axes) -> None:
+        """Plot lag weights for one shift onto an existing Axes."""
+        fit = self.fits_[shift]
         lags = np.arange(self.n_lags)
         w = fit.weights
         se = (
@@ -118,24 +118,24 @@ class _MIDASPlots:
         )
         ax.set_xlabel("Lag")
         ax.set_ylabel("Weight")
-        ax.set_title(f"Lag weights  [{self.method}]  (h={horizon})")
+        ax.set_title(f"Lag weights  [{self.method}]  (shift={shift})")
         ax.set_xticks(lags)
         ax.legend()
 
     def plot_weights(
         self,
-        horizon: int | None = None,
+        shift: int | None = None,
         ax: plt.Axes | None = None,
     ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
         """Plot estimated lag weights with ±2 SE bars (OLS only).
 
         Parameters
         ----------
-        horizon : int | None
-            Which horizon to plot.  When ``None`` (default) all fitted
-            horizons are plotted in a vertically stacked figure.
+        shift : int | None
+            Which shift to plot.  When ``None`` (default) all fitted
+            shifts are plotted in a vertically stacked figure.
         ax : plt.Axes | None
-            Only used when a single *horizon* is specified.
+            Only used when a single *shift* is specified.
 
         Returns
         -------
@@ -150,29 +150,29 @@ class _MIDASPlots:
         if not self.fits_:
             raise RuntimeError("Model is not fitted.")
 
-        if horizon is not None:
+        if shift is not None:
             if ax is None:
                 fig, ax = plt.subplots(figsize=(7, 4))
             else:
                 fig = ax.get_figure()
-            self._plot_weights_single(horizon, ax)
+            self._plot_weights_single(shift, ax)
             _apply_boe_style(fig, ax)
             return fig, ax
 
-        horizons = sorted(self.fits_.keys())
-        n = len(horizons)
+        shifts = sorted(self.fits_.keys())
+        n = len(shifts)
         fig, axes = plt.subplots(n, 1, figsize=(7, 4 * n), sharex=True)
         if n == 1:
             axes = np.array([axes])
-        for h, axis in zip(horizons, axes):
-            self._plot_weights_single(h, axis)
+        for fitted_shift, axis in zip(shifts, axes):
+            self._plot_weights_single(fitted_shift, axis)
         fig.tight_layout()
         _apply_boe_style(fig, axes)
         return fig, axes
 
     def plot_forecast(
         self,
-        horizon: int | None = None,
+        shift: int | None = None,
         start_date: pd.Timestamp | str | None = None,
         ax: plt.Axes | None = None,
     ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
@@ -182,9 +182,9 @@ class _MIDASPlots:
 
         Parameters
         ----------
-        horizon : int | None
-            Which horizon to plot.  When ``None`` (default) all fitted
-            horizons are plotted in a vertically stacked figure.
+        shift : int | None
+            Which shift to plot.  When ``None`` (default) all fitted
+            shifts are plotted in a vertically stacked figure.
         start_date : pd.Timestamp | str | None
             Earliest x value to display (trims the left of the plot).
         ax : plt.Axes | None
@@ -204,14 +204,14 @@ class _MIDASPlots:
         if self.forecasts_df_ is None:
             raise RuntimeError("No forecasts available. Call forecast() first.")
 
-        if horizon is None:
-            horizons = sorted(self.fits_.keys())
-            n = len(horizons)
+        if shift is None:
+            shifts = sorted(self.fits_.keys())
+            n = len(shifts)
             fig, axes = plt.subplots(n, 1, figsize=(11, 4 * n), sharex=False)
             if n == 1:
                 axes = np.array([axes])
-            for h, axis in zip(horizons, axes):
-                self._plot_forecast_single(h, start_date, axis)
+            for fitted_shift, axis in zip(shifts, axes):
+                self._plot_forecast_single(fitted_shift, start_date, axis)
             fig.tight_layout()
             _apply_boe_style(fig, axes)
             return fig, axes
@@ -220,16 +220,16 @@ class _MIDASPlots:
             fig, ax = plt.subplots(figsize=(11, 4))
         else:
             fig = ax.get_figure()
-        self._plot_forecast_single(horizon, start_date, ax)
+        self._plot_forecast_single(shift, start_date, ax)
         _apply_boe_style(fig, ax)
         return fig, ax
 
-    def _plot_forecast_single(self, horizon: int, start_date, ax: plt.Axes) -> None:
-        """Plot forecast for one horizon onto an existing Axes."""
-        fit = self.fits_[horizon]
-        fc_row = self.forecasts_df_[self.forecasts_df_["horizon"] == horizon]
+    def _plot_forecast_single(self, shift: int, start_date, ax: plt.Axes) -> None:
+        """Plot forecast for one shift onto an existing Axes."""
+        fit = self.fits_[shift]
+        fc_row = self.forecasts_df_[self.forecasts_df_["shift"] == shift]
         if fc_row.empty:
-            raise ValueError(f"No forecast found for horizon {horizon}.")
+            raise ValueError(f"No forecast found for shift {shift}.")
 
         fc = fc_row["value"].to_numpy()
         steps = len(fc)
@@ -269,6 +269,6 @@ class _MIDASPlots:
             label="±2 SE",
         )
         ax.axvline(x_hist[-1], color="#cccccc", lw=0.8, ls=":")
-        ax.set_title(f"Data, Fit and Forecast (h={horizon})")
+        ax.set_title(f"Data, Fit and Forecast (shift={shift})")
         ax.legend()
         _thin_xticklabels(ax)

@@ -11,6 +11,8 @@ import matplotlib
 
 matplotlib.use("Agg")  # non-interactive backend for testing
 
+import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from nowcast_midas import ComboSpec, MidasCombo, MidasSpec, OLSSpec
@@ -77,3 +79,16 @@ def test_combo_plot_unknown_source_raises(fitted_combo):
     """Requesting a source name that was never fitted is an error."""
     with pytest.raises(ValueError, match="not found"):
         fitted_combo.plot_fit(combo_names="does_not_exist", horizon=0)
+
+
+@pytest.mark.parametrize("method", ["plot_fit", "plot_forecast"])
+def test_combo_plot_selects_leaf_shift_for_requested_horizon(fitted_combo, method):
+    name = "monthly_1"
+    # This indicator ends with the training target, one quarter before horizon 0.
+    expected = fitted_combo.midas_models_[name][1].fitted_values
+    fig, ax = getattr(fitted_combo, method)(indicator_names=name, horizon=0)
+    try:
+        line = next(line for line in ax.lines if line.get_label() == "Indicators")
+        np.testing.assert_array_equal(line.get_ydata(), expected)
+    finally:
+        plt.close(fig)

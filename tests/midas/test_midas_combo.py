@@ -10,7 +10,7 @@ Coverage:
 - ``test_ols_spec_recovers_coefficients``: OLS-path coefficient recovery.
 - ``test_ols_spec_in_combo_and_forecast``: OLS source inside ComboSpec.
 - ``test_ols_spec_wrong_frequency_raises``: input-validation.
-- independent vintage tests: leaf horizons, parameter recovery, forecasts,
+- independent vintage tests: leaf shifts, parameter recovery, forecasts,
   nested arithmetic, and forecast decomposition.
 """
 
@@ -75,7 +75,7 @@ def test_midascombo_exact_recovery(kind, h):
             n_lags=6,
             noise=1e-10,
             seed=11,
-            horizon=h,
+            shift=h,
             method=method,
             monthly_vars=monthly,
             quarterly_vars=quarterly,
@@ -304,7 +304,7 @@ def test_midascombo_ragged_edge():
         assert spec_forecasts["value"].notna().any()
 
 
-def test_midascombo_uses_leaf_specific_availability_horizons():
+def test_midascombo_uses_leaf_specific_availability_shifts():
     sample = sample_midas(method="unrestricted")
     vintage = sample.vintages[2]
     target = vintage.target_train.copy()
@@ -490,12 +490,9 @@ def test_residuals_from_fits_df_exact_recovery():
             residuals_from_fits_df = obs_vals - fitted_vals
 
             # Get residuals from fit object
-            if var in mc.midas_models_ and h in mc.midas_models_[var]:
-                fit = mc.midas_models_[var][h]
-            elif var in mc.ols_models_ and h in mc.ols_models_[var]:
-                fit = mc.ols_models_[var][h]
-            else:
-                continue
+            shift = mc.leaf_forecast_shifts_[var][h]
+            models = mc.midas_models_ if isinstance(spec, MidasSpec) else mc.ols_models_
+            fit = models[var][shift]
 
             # Compare: residuals should match to machine precision
             np.testing.assert_allclose(
@@ -670,7 +667,7 @@ def test_each_component_parameters_match_independent_truth():
     sample, model = _combo_vintage_model()
 
     for name, truth in sample.leaves.items():
-        fit = model.midas_models_[name][truth.horizon]
+        fit = model.midas_models_[name][truth.shift]
         np.testing.assert_allclose(fit.alpha, sample.alpha, atol=2e-5)
         np.testing.assert_allclose(
             fit.beta * fit.weights,
@@ -679,13 +676,13 @@ def test_each_component_parameters_match_independent_truth():
         )
 
 
-def test_each_component_uses_availability_horizon():
+def test_each_component_uses_availability_shift():
     sample, model = _combo_vintage_model()
 
     assert sample.leaves["fast"].latest_regressor_date == pd.Timestamp("2024-03-31")
     assert sample.leaves["slow"].latest_regressor_date == pd.Timestamp("2023-12-31")
-    assert sample.leaves["fast"].horizon == 0
-    assert sample.leaves["slow"].horizon == 1
+    assert sample.leaves["fast"].shift == 0
+    assert sample.leaves["slow"].shift == 1
     assert set(model.midas_models_["slow"]) >= {0, 1}
 
 
@@ -719,13 +716,13 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
     sample = sample_mixed_model_combo()
     vintage = sample.vintages[vintage_index]
     truth = sample.truth
-    expected_horizons = [
+    expected_shifts = [
         {"midas": 1, "multi": 1, "quarterly": 2},
         {"midas": 0, "multi": 0, "quarterly": 1},
         {"midas": 0, "multi": 0, "quarterly": 1},
         {"midas": 0, "multi": 0, "quarterly": 1},
     ]
-    assert vintage.horizons == expected_horizons[vintage_index]
+    assert vintage.shifts == expected_shifts[vintage_index]
 
     midas_spec = MidasSpec("midas", method="unrestricted", n_lags=3)
     multi_spec = MultiMidasSpec(
@@ -744,20 +741,33 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
     model.fit(vintage.target_train, vintage.regressors)
     forecasts = model.forecast()
 
-    assert model.leaf_forecast_horizons_ == {
-        name: [horizon] for name, horizon in vintage.horizons.items()
+    assert model.leaf_forecast_shifts_ == {
+        name: [shift] for name, shift in vintage.shifts.items()
     }
+    assert set(forecasts["horizon"]) == {0}
+    instances = {
+        **model.midas_instances_,
+        **model.multi_midas_instances_,
+        **model.ols_instances_,
+    }
+    for name, shift in vintage.shifts.items():
+        leaf_fits = instances[name].fits_df_
+        expected = leaf_fits.loc[leaf_fits["shift"] == shift, ["date", "value"]]
+        history = model.fits_df_.loc[model.fits_df_["spec"] == name]
+        assert set(history["horizon"]) == {0}
+        assert history["date"].tolist() == expected["date"].tolist()
+        np.testing.assert_array_equal(history["value"], expected["value"])
     target = vintage.target_train[["date", "value"]]
 
     midas_regressors = vintage.regressors.loc[
         vintage.regressors["variable"] == "midas", ["date", "value"]
     ]
-    midas_horizon = vintage.horizons["midas"]
-    standalone_midas = MIDAS(
-        method="unrestricted", n_lags=3, horizons=[midas_horizon]
-    ).fit(target, midas_regressors)
-    combo_midas = model.midas_models_["midas"][midas_horizon]
-    direct_midas = standalone_midas.fits_[midas_horizon]
+    midas_shift = vintage.shifts["midas"]
+    standalone_midas = MIDAS(method="unrestricted", n_lags=3, shifts=[midas_shift]).fit(
+        target, midas_regressors
+    )
+    combo_midas = model.midas_models_["midas"][midas_shift]
+    direct_midas = standalone_midas.fits_[midas_shift]
     np.testing.assert_allclose(combo_midas.alpha, direct_midas.alpha, atol=1e-12)
     np.testing.assert_allclose(combo_midas.weights, direct_midas.weights, atol=1e-12)
 
@@ -765,15 +775,15 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
         vintage.regressors["variable"].isin(["multi_fast", "multi_slow"]),
         ["date", "variable", "value"],
     ]
-    multi_horizon = vintage.horizons["multi"]
+    multi_shift = vintage.shifts["multi"]
     standalone_multi = MultiMIDAS(
         ["multi_fast", "multi_slow"],
         method="unrestricted",
         n_lags=3,
-        horizons=[multi_horizon],
+        shifts=[multi_shift],
     ).fit(target, multi_regressors)
-    combo_multi = model.multi_midas_models_["multi"][multi_horizon]
-    direct_multi = standalone_multi.fits_[multi_horizon]
+    combo_multi = model.multi_midas_models_["multi"][multi_shift]
+    direct_multi = standalone_multi.fits_[multi_shift]
     np.testing.assert_allclose(combo_multi.alpha, direct_multi.alpha, atol=1e-12)
     for variable in ("multi_fast", "multi_slow"):
         np.testing.assert_allclose(
@@ -785,22 +795,22 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
     ols_regressors = vintage.regressors.loc[
         vintage.regressors["variable"] == "quarterly", ["date", "value"]
     ]
-    ols_horizon = vintage.horizons["quarterly"]
-    standalone_ols = OLS(n_lags=1, horizons=[ols_horizon]).fit(target, ols_regressors)
-    combo_ols = model.ols_models_["quarterly"][ols_horizon]
-    direct_ols = standalone_ols.fits_[ols_horizon]
+    ols_shift = vintage.shifts["quarterly"]
+    standalone_ols = OLS(n_lags=1, shifts=[ols_shift]).fit(target, ols_regressors)
+    combo_ols = model.ols_models_["quarterly"][ols_shift]
+    direct_ols = standalone_ols.fits_[ols_shift]
     np.testing.assert_allclose(combo_ols.intercept, direct_ols.intercept, atol=1e-12)
     np.testing.assert_allclose(combo_ols.coef, direct_ols.coef, atol=1e-12)
 
     expected_scale = truth.persistence
     np.testing.assert_allclose(
         combo_midas.weights,
-        expected_scale**midas_horizon * truth.weights,
+        expected_scale**midas_shift * truth.weights,
         atol=2e-10,
     )
     np.testing.assert_allclose(
         combo_multi.variable_fits["multi_fast"].weights,
-        expected_scale**multi_horizon * truth.weights,
+        expected_scale**multi_shift * truth.weights,
         atol=2e-10,
     )
     np.testing.assert_allclose(
@@ -808,9 +818,7 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
         np.zeros_like(truth.weights),
         atol=2e-10,
     )
-    np.testing.assert_allclose(
-        combo_ols.coef, [expected_scale**ols_horizon], atol=2e-10
-    )
+    np.testing.assert_allclose(combo_ols.coef, [expected_scale**ols_shift], atol=2e-10)
 
     leaf_values = forecasts.loc[
         forecasts["spec"].isin(["midas", "multi", "quarterly"]), "value"
@@ -823,7 +831,7 @@ def test_mixed_estimators_recover_each_nowcast_vintage(vintage_index):
         np.testing.assert_allclose(weights[np.isfinite(weights)][-1], 1 / 3)
 
 
-def test_weighted_combination_uses_leaf_release_horizons():
+def test_weighted_combination_uses_leaf_release_shifts():
     sample, model = _combo_vintage_model(method="mse")
     forecasts = model.forecast()
     weights = {
@@ -836,8 +844,8 @@ def test_weighted_combination_uses_leaf_release_horizons():
         weights[source] * truth.forecast for source, truth in sample.leaves.items()
     )
 
-    assert sample.leaves["fast"].horizon == 0
-    assert sample.leaves["slow"].horizon == 1
+    assert sample.leaves["fast"].shift == 0
+    assert sample.leaves["slow"].shift == 1
     np.testing.assert_allclose(sum(weights.values()), 1.0)
     np.testing.assert_allclose(combo_forecast, expected, atol=2e-5)
 
@@ -915,12 +923,12 @@ def test_multi_midas_leaf_matches_independent_vintage_truth():
     model.fit(target, regressors)
     forecasts = model.forecast()
 
-    fit = model.multi_midas_models_["joint"][vintage.horizon]
+    fit = model.multi_midas_models_["joint"][vintage.shift]
     np.testing.assert_allclose(fit.alpha, sample.truth.alpha, atol=2e-5)
     for variable in ("survey", "activity"):
         variable_fit = fit.variable_fits[variable]
         expected = sample.truth.variables_truth[variable].effective_coefficients[
-            vintage.horizon
+            vintage.shift
         ]
         np.testing.assert_allclose(
             variable_fit.beta * variable_fit.weights,

@@ -1,3 +1,6 @@
+import pytest
+
+from nowcast_midas import MIDAS, OLS, MultiMIDAS
 from nowcast_midas import __all__ as root_all
 from nowcast_midas.combo_weights import __all__ as combo_weights_all
 from nowcast_midas.midas import __all__ as midas_all
@@ -10,6 +13,7 @@ from nowcast_midas.plots.style import __all__ as style_all
 from nowcast_midas.specs import __all__ as specs_all
 from nowcast_midas.temporal_weights import __all__ as temporal_weights_all
 from nowcast_midas.utils import __all__ as utils_all
+from nowcast_midas.utils import sample_combo_data
 
 
 def test_root_exports_only_user_facing_types():
@@ -67,3 +71,31 @@ def test_plotting_modules_have_no_wildcard_exports():
     assert midas_plots_all == []
     assert combo_plots_all == []
     assert style_all == []
+
+
+@pytest.mark.parametrize(
+    ("model_type", "variable", "kwargs"),
+    [
+        (MIDAS, "monthly_1", {}),
+        (OLS, "quarterly_1", {}),
+        (MultiMIDAS, "monthly_1", {"variables": ["monthly_1"]}),
+    ],
+)
+def test_standalone_shifts_are_offsets_from_the_regressor_quarter(
+    model_type, variable, kwargs
+):
+    target, regressors, _ = sample_combo_data()
+    reg = regressors.loc[regressors["variable"] == variable]
+    with pytest.raises(TypeError, match="unexpected keyword argument 'horizons'"):
+        model_type(horizons=[0, 2], **kwargs)
+    model = model_type(shifts=[0, 2], **kwargs).fit(target, reg)
+
+    fc = model.forecast(reg)
+    origin = reg["date"].max().to_period("Q")
+    assert list(zip(fc["shift"], fc["date"].dt.to_period("Q"))) == [
+        (0, origin),
+        (2, origin + 2),
+    ]
+    for frame in (model.fits_df_, fc, model.forecast_decomp(reg)):
+        assert set(frame["shift"]) == {0, 2}
+        assert "horizon" not in frame.columns

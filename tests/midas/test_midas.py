@@ -59,7 +59,7 @@ def _fit_stage(sample, vintage, method):
         method=method,
         n_lags=sample.truth.n_lags,
         n_pars_weights=sample.truth.n_pars_weights,
-        horizons=[vintage.horizon],
+        shifts=[vintage.shift],
     )
     model.fit(vintage.target_train, vintage.regressors)
     return model
@@ -102,7 +102,7 @@ def test_sampler_covers_survey_lead_and_ordinary_release_lags():
 def test_beta_truth_metadata_generates_effective_coefficients():
     sample = sample_midas(method="beta")
 
-    for coefficients in sample.truth.coefficients_by_horizon.values():
+    for coefficients in sample.truth.coefficients_by_shift.values():
         expected_weights = _beta_weights(coefficients.theta_true, sample.truth.n_lags)
         np.testing.assert_allclose(
             coefficients.effective_coefficients,
@@ -129,16 +129,16 @@ def test_generated_target_matches_independent_calendar_truth(method):
         )
 
 
-def test_vintage_derives_horizon_from_latest_release():
+def test_vintage_derives_shift_from_latest_release():
     sample = sample_midas()
     target_period = sample.truth.target_date.to_period("Q")
     expected_latest_dates = pd.to_datetime(
         ["2023-12-31", "2024-01-31", "2024-02-29", "2024-03-31"]
     )
-    expected_horizons = [1, 0, 0, 0]
+    expected_shifts = [1, 0, 0, 0]
 
-    for vintage, expected_latest, expected_horizon in zip(
-        sample.vintages, expected_latest_dates, expected_horizons
+    for vintage, expected_latest, expected_shift in zip(
+        sample.vintages, expected_latest_dates, expected_shifts
     ):
         latest_date = vintage.regressors.loc[
             np.isfinite(vintage.regressors["value"]), "date"
@@ -147,15 +147,15 @@ def test_vintage_derives_horizon_from_latest_release():
         expected = target_period.ordinal - latest_period.ordinal
         assert pd.Timestamp(latest_date) == expected_latest
         assert vintage.latest_regressor_date == expected_latest
-        assert vintage.horizon == expected
-        assert vintage.horizon == expected_horizon
+        assert vintage.shift == expected
+        assert vintage.shift == expected_shift
 
 
-def test_horizon_transitions_for_one_held_out_target():
+def test_shift_transitions_for_one_held_out_target():
     sample = sample_midas()
 
     assert sample.truth.target_date == pd.Timestamp("2024-03-31")
-    assert [v.horizon for v in sample.vintages] == [1, 0, 0, 0]
+    assert [v.shift for v in sample.vintages] == [1, 0, 0, 0]
     assert all(
         pd.Timestamp(vintage.target_train["date"].iloc[-1])
         == pd.Timestamp("2023-12-31")
@@ -170,13 +170,13 @@ def test_lag_row_matches_calendar_oracle_at_each_stage():
         model = _fit_stage(sample, vintage, "unrestricted")
         expected = vintage.expected_lag_rows
         valid = vintage.expected_valid_rows
-        horizon = vintage.horizon
-        source_expected = expected if horizon == 0 else expected[:-horizon]
-        source_valid = valid if horizon == 0 else valid[:-horizon]
+        shift = vintage.shift
+        source_expected = expected if shift == 0 else expected[:-shift]
+        source_valid = valid if shift == 0 else valid[:-shift]
 
         np.testing.assert_array_equal(model.valid_mask_, valid)
         np.testing.assert_allclose(
-            model.fits_[horizon].X,
+            model.fits_[shift].X,
             source_expected[source_valid],
             equal_nan=True,
         )
@@ -253,9 +253,9 @@ def test_parameters_match_truth_at_each_stage(method):
 
     for vintage in sample.vintages:
         model = _fit_stage(sample, vintage, method)
-        fit = model.fits_[vintage.horizon]
-        expected_coefficients = sample.truth.coefficients_by_horizon[
-            vintage.horizon
+        fit = model.fits_[vintage.shift]
+        expected_coefficients = sample.truth.coefficients_by_shift[
+            vintage.shift
         ].effective_coefficients
 
         tolerances = PARAMETER_TOLERANCES[method]
@@ -268,12 +268,12 @@ def test_parameters_match_truth_at_each_stage(method):
             atol=tolerances["coefficients"],
         )
         valid = vintage.expected_valid_rows
-        source_valid = valid if vintage.horizon == 0 else valid[: -vintage.horizon]
+        source_valid = valid if vintage.shift == 0 else valid[: -vintage.shift]
         np.testing.assert_array_equal(model.valid_mask_, valid)
         assert fit.nobs == int(source_valid.sum())
         np.testing.assert_array_equal(
             fit.dates,
-            vintage.target_train["date"].to_numpy()[vintage.horizon :][source_valid],
+            vintage.target_train["date"].to_numpy()[vintage.shift :][source_valid],
         )
 
 
@@ -302,12 +302,12 @@ def test_fitted_dummy_gamma_matches_sampler_truth():
     model = MIDAS(
         method="unrestricted",
         n_lags=sample.truth.n_lags,
-        horizons=[vintage.horizon],
+        shifts=[vintage.shift],
         dummy_periods=list(sample.truth.dummy_periods),
     ).fit(vintage.target_train, vintage.regressors)
 
     np.testing.assert_allclose(
-        model.fits_[vintage.horizon].gamma,
+        model.fits_[vintage.shift].gamma,
         sample.truth.dummy_coefficients,
         atol=2e-5,
     )
@@ -340,7 +340,7 @@ def test_forecast_with_and_without_active_dummy():
     model = MIDAS(
         method="unrestricted",
         n_lags=sample.truth.n_lags,
-        horizons=[1],
+        shifts=[1],
         dummy_periods=sample.truth.dummy_periods,
     ).fit(sample.truth.target.iloc[:-1], sample.vintages[-1].regressors)
 
@@ -368,7 +368,7 @@ def test_forecast_decomposition_sums_to_forecast(method, vintage_index):
     decomposition = model.forecast_decomp(vintage.regressors)
     contribution = decomposition["contribution"].sum()
 
-    assert set(decomposition["horizon"]) == {vintage.horizon}
+    assert set(decomposition["shift"]) == {vintage.shift}
     assert set(pd.to_datetime(decomposition["date"])) == {sample.truth.target_date}
     np.testing.assert_allclose(contribution, forecast.iloc[0]["value"], atol=1e-9)
 
@@ -404,7 +404,7 @@ def test_forecast_uses_latest_finite_observation_after_trailing_missing_value(
     forecast = model.forecast(regressors).iloc[0]
     monkeypatch.setattr(midas_module, "_build_lag_matrix", build_lag_matrix)
     decomposition = model.forecast_decomp(regressors)
-    fit = model.fits_[vintage.horizon]
+    fit = model.fits_[vintage.shift]
     latest_finite = regressors.loc[np.isfinite(regressors["value"]), "date"].max()
     values_by_month = regressors.assign(
         month=pd.to_datetime(regressors["date"]).dt.to_period("M")

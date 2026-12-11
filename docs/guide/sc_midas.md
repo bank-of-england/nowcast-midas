@@ -142,19 +142,19 @@ from nowcast_midas import MidasCombo
 
 model = MidasCombo(
     combo_specs=final,
-    horizons=3,  # produces 1qa, 2qa, 3qa models
+    horizons=3,  # forecast the next three target quarters
 )
 model.fit(target=target, regressors=regressors)
 ```
 
-`horizons` is a **count**, not an index. `horizons=3` fits a separate
-model for $h \in \{0,1,2\}$ — i.e. the 1qa, 2qa, 3qa direct
-forecasts.
+`horizons` is a **count**. `horizons=3` requests the next three target
+quarters, labelled `horizon=0, 1, 2`. Each leaf's **shift** is the number
+of quarters from its latest finite regressor to the requested target quarter.
 
 Internally `fit()` runs three stages:
 
 1. **MIDAS stage** — one `MIDAS` instance per `MidasSpec` is fitted on
-   all horizons at once. Insufficient-data variables emit a
+   all required shifts at once. Insufficient-data variables emit a
    `RuntimeWarning` and produce all-NaN fitted values, but do not
    abort the pipeline.
 2. **OLS stage** — same for each `OLSSpec`.
@@ -166,14 +166,16 @@ Internally `fit()` runs three stages:
 
 | attribute               | type / shape                           | contents                                      |
 |-------------------------|----------------------------------------|-----------------------------------------------|
-| `fitted_`               | `dict[name][h] -> pd.Series (T,)`      | in-sample fitted values per spec and horizon  |
-| `midas_models_`         | `dict[var][h] -> FittedMidas`          | per-horizon MIDAS fit objects                 |
-| `ols_models_`           | `dict[var][h] -> FittedOLS`            | per-horizon OLS fit objects                   |
+| `leaf_forecast_shifts_` | `dict[name][horizon] -> int or None`   | shift needed by a leaf at each forecast step, or `None` if unavailable |
+| `leaf_model_shifts_`    | `dict[name] -> list[int]`              | shifts requested when fitting each leaf |
+| `fitted_`               | `dict[name][key]`                      | in-sample fitted values; key by shift for leaves, by horizon for combinations |
+| `midas_models_`         | `dict[var][shift] -> FittedMidas`      | MIDAS fit at each shift                       |
+| `ols_models_`           | `dict[var][shift] -> FittedOLS`        | OLS fit at each shift                         |
 | `midas_instances_`      | `dict[var] -> MIDAS`                   | the underlying fitted MIDAS estimators        |
 | `ols_instances_`        | `dict[var] -> OLS`                     | the underlying fitted OLS estimators          |
 | `multi_midas_instances_`| `dict[name] -> MultiMIDAS`             | the underlying fitted MultiMIDAS estimators   |
 | `combo_weights_`        | `dict[name][h] -> dict[src, ndarray]`  | time-varying combination weights              |
-| `fits_df_`              | `DataFrame` — `spec, date, horizon, value` | long-format in-sample fitted values       |
+| `fits_df_`              | `DataFrame` — `spec, date, horizon, value` | in-sample fits used at each combo step; the leaf instance retains fits for all its shifts |
 | `weights_df_`           | `DataFrame` — `spec, source, horizon, value` | long-format combination weights         |
 
 ```python
@@ -202,9 +204,10 @@ forecasts = model.forecast()
 * `date` — forecast target date. `horizon=0` → $y_{T+1}$,
   `horizon=1` → $y_{T+2}$, etc.
 * `spec` — indicator or combo name.
-* Step $s$ uses the horizon-$s$ model. This alignment needs no future
-    regressor values, so the pipeline fills every step by construction. A
-    spec still returns `NaN` when its inputs are missing at the ragged edge.
+* At the same horizon, different leaves can use different shifts. For
+  example, if the first forecast targets Q2, an indicator last observed in
+  Q2 uses shift 0 and one last observed in Q1 uses shift 1. A leaf returns
+  `NaN` if it lacks the required data or fitted shift.
 
 After `forecast()`, the full in-sample + OOS series is available as
 `model.fits_and_forecasts_df_` — a long DataFrame with the same

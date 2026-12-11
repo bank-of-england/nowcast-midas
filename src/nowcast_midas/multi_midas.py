@@ -103,8 +103,8 @@ class MultiMIDAS:
     estimator : str | None
         Shared estimator override.  ``None`` (default) chooses
         automatically per variable based on method.
-    horizons : list[int] | None
-        Direct-forecast horizons (default ``[0]``).
+    shifts : list[int] | None
+        Target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
     start_lag : int
         Shared starting lag index (default 0).
     n_ar_lags : int
@@ -141,7 +141,7 @@ class MultiMIDAS:
         n_lags: int = 3,
         n_pars_weights: int = 2,
         estimator: str | None = None,
-        horizons: list[int] | None = None,
+        shifts: list[int] | None = None,
         start_lag: int = 0,
         n_ar_lags: int = 0,
         dummy_periods: list[pd.Timestamp] | None = None,
@@ -200,15 +200,15 @@ class MultiMIDAS:
         # Use joint OLS when every monthly variable supports it.
         self._use_ols = all(spec.estimator == "ols" for spec in self.monthly_specs)
 
-        if horizons is not None:
-            if not isinstance(horizons, list) or not all(
-                isinstance(h, int) for h in horizons
+        if shifts is not None:
+            if not isinstance(shifts, list) or not all(
+                isinstance(shift, int) for shift in shifts
             ):
-                raise ValueError("horizons must be a list of integers.")
-            if any(h < 0 for h in horizons):
-                raise ValueError("horizons must be non-negative integers.")
+                raise ValueError("shifts must be a list of integers.")
+            if any(shift < 0 for shift in shifts):
+                raise ValueError("shifts must be non-negative integers.")
 
-        self.horizons = horizons if horizons is not None else [0]
+        self.shifts = shifts if shifts is not None else [0]
         self.n_ar_lags = n_ar_lags
         self.dummy_periods = dummy_periods
 
@@ -305,42 +305,42 @@ class MultiMIDAS:
             valid &= np.all(np.isfinite(Y_ar), axis=1)
         self.valid_mask_ = valid
 
-        max_horizon = max(self.horizons)
+        max_shift = max(self.shifts)
         if any(
-            h >= T or not (valid[: T - h] & np.isfinite(y[h:])).any()
-            for h in self.horizons
+            shift >= T or not (valid[: T - shift] & np.isfinite(y[shift:])).any()
+            for shift in self.shifts
         ):
             raise ValueError(
-                f"Maximum horizon {max_horizon} exceeds valid observations "
+                f"Maximum shift {max_shift} exceeds valid observations "
                 f"{int(valid.sum())}."
             )
 
         self.fits_ = {}
-        for h in self.horizons:
+        for shift in self.shifts:
             # Pair origin X[t] with target y[t+h]. Apply the complete-case
             # mask after shifting so the calendar alignment remains intact.
-            origin_valid = valid[: T - h] & np.isfinite(y[h:])
-            X_h = [X_k[: T - h][origin_valid] for X_k in X_list]
-            Z_h = [Z_k[: T - h][origin_valid] for Z_k in Z_list]
-            y_h = y[h:][origin_valid]
-            D_h = D[h:][origin_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - h][origin_valid]
-            dates_h = target_dates_np[h:][origin_valid]
-            fit = self._fit_single_horizon(y_h, X_h, Z_h, D_h, Y_ar_h)
+            origin_valid = valid[: T - shift] & np.isfinite(y[shift:])
+            X_h = [X_k[: T - shift][origin_valid] for X_k in X_list]
+            Z_h = [Z_k[: T - shift][origin_valid] for Z_k in Z_list]
+            y_h = y[shift:][origin_valid]
+            D_h = D[shift:][origin_valid] if D is not None else None
+            Y_ar_h = Y_ar[: T - shift][origin_valid]
+            dates_h = target_dates_np[shift:][origin_valid]
+            fit = self._fit_single_shift(y_h, X_h, Z_h, D_h, Y_ar_h)
             fit.dates = dates_h
-            self.fits_[h] = fit
+            self.fits_[shift] = fit
 
-        # Store fitted values in long format (date, horizon, value).
+        # Store fitted values in long format (date, shift, value).
         all_dates = []
-        all_horizons = []
+        all_shifts = []
         all_values = []
-        for h in self.horizons:
-            fit = self.fits_[h]
+        for shift in self.shifts:
+            fit = self.fits_[shift]
             all_dates.extend(fit.dates)
-            all_horizons.extend([h] * len(fit.dates))
+            all_shifts.extend([shift] * len(fit.dates))
             all_values.extend(fit.fitted_values)
         self.fits_df_ = pd.DataFrame(
-            {"date": all_dates, "horizon": all_horizons, "value": all_values}
+            {"date": all_dates, "shift": all_shifts, "value": all_values}
         )
 
         return self
@@ -349,7 +349,7 @@ class MultiMIDAS:
     #  Internal fit helpers                                                  #
     # ---------------------------------------------------------------------- #
 
-    def _fit_single_horizon(
+    def _fit_single_shift(
         self,
         y: np.ndarray,
         X_list: list[np.ndarray],
@@ -357,7 +357,7 @@ class MultiMIDAS:
         D: np.ndarray | None,
         Y_ar: np.ndarray,
     ) -> FittedMultiMidas:
-        """Fit one horizon from aligned regressor arrays."""
+        """Fit one shift from aligned regressor arrays."""
         if self._use_ols:
             return self._fit_ols(y, X_list, Z_list, D, Y_ar)
         return self._fit_nls(y, X_list, Z_list, D, Y_ar)
@@ -370,7 +370,7 @@ class MultiMIDAS:
         D: np.ndarray | None,
         Y_ar: np.ndarray,
     ) -> FittedMultiMidas:
-        """Fit all variables for one horizon with OLS."""
+        """Fit all variables for one shift with OLS."""
         T = len(y)
         cols = [np.ones((T, 1))]
         V_list: list[np.ndarray | None] = []
@@ -445,7 +445,7 @@ class MultiMIDAS:
         D: np.ndarray | None,
         Y_ar: np.ndarray,
     ) -> FittedMultiMidas:
-        """Fit all variables for one horizon with nonlinear least squares."""
+        """Fit all variables for one shift with nonlinear least squares."""
         T = len(y)
         n_dummies = D.shape[1] if D is not None else 0
         n_ar = Y_ar.shape[1]
@@ -606,7 +606,7 @@ class MultiMIDAS:
         self,
         regressors: pd.DataFrame,
     ) -> pd.DataFrame:
-        """Compute out-of-sample forecasts for all fitted horizons.
+        """Compute out-of-sample forecasts for all fitted shifts.
 
         Parameters
         ----------
@@ -616,8 +616,8 @@ class MultiMIDAS:
         Returns
         -------
         pd.DataFrame
-            Long-format forecasts with columns ``date``, ``horizon``,
-            ``spec``, ``value`` — one row per fitted horizon.  ``spec`` is
+            Long-format forecasts with columns ``date``, ``shift``,
+            ``spec``, ``value`` — one row per fitted shift.  ``spec`` is
             the ``"+"``-joined regressor variable names (a MultiMIDAS
             forecast is a single joint prediction).
 
@@ -663,8 +663,8 @@ class MultiMIDAS:
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
             complete = _fit_parameters_are_finite(fit)
             fc_val = float(fit.alpha)
 
@@ -702,14 +702,14 @@ class MultiMIDAS:
             rows.append(
                 {
                     "date": forecast_date,
-                    "horizon": h,
+                    "shift": shift,
                     "spec": self._spec_name,
                     "value": fc_val,
                 }
             )
 
         self.forecasts_df_ = pd.DataFrame(
-            rows, columns=["date", "horizon", "spec", "value"]
+            rows, columns=["date", "shift", "spec", "value"]
         )
         return self.forecasts_df_
 
@@ -723,7 +723,7 @@ class MultiMIDAS:
     ) -> pd.DataFrame:
         """Additive component decomposition of each out-of-sample forecast.
 
-        Splits every horizon's point forecast into additive components that
+        Splits every shift's point forecast into additive components that
         sum back to the forecast value produced by `forecast()`:
 
             forecast[h] = intercept
@@ -745,9 +745,9 @@ class MultiMIDAS:
         Returns
         -------
         pd.DataFrame
-            Long-format decomposition with columns ``horizon``, ``date``,
+            Long-format decomposition with columns ``shift``, ``date``,
             ``component``, ``contribution`` and ``weight``.  Contributions
-            sum to the forecast value at every horizon.  Horizons whose
+            sum to the forecast value at every shift.  Shifts whose
             forecast is undefined (e.g. missing AR lags) emit no rows.
 
         Raises
@@ -792,8 +792,8 @@ class MultiMIDAS:
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
 
             incomplete = any(
                 np.any(~np.isfinite(x_rows[spec.variable]))
@@ -808,9 +808,9 @@ class MultiMIDAS:
             if incomplete:
                 continue
 
-            horizon_rows: list[dict] = [
+            shift_rows: list[dict] = [
                 {
-                    "horizon": h,
+                    "shift": shift,
                     "date": forecast_date,
                     "component": "intercept",
                     "contribution": float(fit.alpha),
@@ -823,9 +823,9 @@ class MultiMIDAS:
                 vf = fit.variable_fits[spec.variable]
                 x_row = x_rows[spec.variable]
                 if np.all(np.isfinite(x_row)):
-                    horizon_rows.append(
+                    shift_rows.append(
                         {
-                            "horizon": h,
+                            "shift": shift,
                             "date": forecast_date,
                             "component": spec.variable,
                             "contribution": float(vf.beta * (x_row[0] @ vf.weights)),
@@ -838,9 +838,9 @@ class MultiMIDAS:
                 vf = fit.variable_fits[spec.variable]
                 z_row = z_rows[spec.variable]
                 if np.all(np.isfinite(z_row)):
-                    horizon_rows.append(
+                    shift_rows.append(
                         {
-                            "horizon": h,
+                            "shift": shift,
                             "date": forecast_date,
                             "component": spec.variable,
                             "contribution": float(z_row[0] @ vf.weights),
@@ -856,9 +856,9 @@ class MultiMIDAS:
                 for i, g in enumerate(fit.gamma):
                     contrib = float(d_row[0, i] * g)
                     if contrib != 0.0:
-                        horizon_rows.append(
+                        shift_rows.append(
                             {
-                                "horizon": h,
+                                "shift": shift,
                                 "date": forecast_date,
                                 "component": f"dummy_{i}",
                                 "contribution": contrib,
@@ -868,9 +868,9 @@ class MultiMIDAS:
 
             # AR components (one per lag).
             for k, p in enumerate(fit.phi):
-                horizon_rows.append(
+                shift_rows.append(
                     {
-                        "horizon": h,
+                        "shift": shift,
                         "date": forecast_date,
                         "component": f"ar_lag{k + 1}",
                         "contribution": float(y_ar[k] * p),
@@ -878,24 +878,24 @@ class MultiMIDAS:
                     }
                 )
 
-            if np.isfinite(sum(row["contribution"] for row in horizon_rows)):
-                rows.extend(horizon_rows)
+            if np.isfinite(sum(row["contribution"] for row in shift_rows)):
+                rows.extend(shift_rows)
 
         return pd.DataFrame(
-            rows, columns=["horizon", "date", "component", "contribution", "weight"]
+            rows, columns=["shift", "date", "component", "contribution", "weight"]
         )
 
     # ---------------------------------------------------------------------- #
     #  summary                                                                 #
     # ---------------------------------------------------------------------- #
 
-    def summary(self, horizon: int = 0) -> str:
-        """Print a formatted summary of the fitted model for one horizon and return it.
+    def summary(self, shift: int = 0) -> str:
+        """Print a formatted summary of the fitted model for one shift and return it.
 
         Parameters
         ----------
-        horizon : int
-            Horizon to summarise (default 0).
+        shift : int
+            Shift to summarise (default 0).
 
         Returns
         -------
@@ -907,15 +907,15 @@ class MultiMIDAS:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If *horizon* was not fitted.
+            If *shift* was not fitted.
         """
         if not self.fits_:
             raise RuntimeError("Not fitted. Call fit() first.")
-        if horizon not in self.fits_:
+        if shift not in self.fits_:
             raise ValueError(
-                f"horizon={horizon} not fitted. Available: {sorted(self.fits_)}"
+                f"shift={shift} not fitted. Available: {sorted(self.fits_)}"
             )
-        fit = self.fits_[horizon]
+        fit = self.fits_[shift]
         sse = float(fit.residuals @ fit.residuals)
         rmse = float(np.sqrt(sse / fit.nobs))
         est = "OLS" if self._use_ols else "NLS (Levenberg-Marquardt)"
@@ -927,7 +927,7 @@ class MultiMIDAS:
             "       Multi-Regressor MIDAS Results",
             sep,
             f"  Estimator  : {est}",
-            f"  Horizon    : {horizon}",
+            f"  Shift      : {shift}",
             f"  Obs        : {fit.nobs}",
             thin,
             f"  alpha : {fit.alpha: .6f}",
@@ -1015,7 +1015,7 @@ class VariableFit:
 
 @dataclass
 class FittedMultiMidas:
-    """Fitted result for a single horizon of a `MultiMIDAS` model.
+    """Fitted result for a single shift of a `MultiMIDAS` model.
 
     Attributes
     ----------

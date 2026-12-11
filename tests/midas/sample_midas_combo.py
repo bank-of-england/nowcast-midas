@@ -14,7 +14,7 @@ class ComboLeafTruth:
 
     variable: str
     latest_regressor_date: pd.Timestamp
-    horizon: int
+    shift: int
     coefficients: np.ndarray
     forecast: float
 
@@ -45,12 +45,12 @@ class MixedModelTruth:
 
 @dataclass(frozen=True)
 class MixedModelVintage:
-    """Published regressors and expected leaf horizons at one vintage."""
+    """Published regressors and expected leaf shifts at one vintage."""
 
     vintage_date: pd.Timestamp
     target_train: pd.DataFrame
     regressors: pd.DataFrame
-    horizons: dict[str, int]
+    shifts: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -170,14 +170,14 @@ def sample_mixed_model_combo(seed: int = 2026) -> MixedModelComboSample:
         ["2023-12-20", "2024-01-15", "2024-02-15", "2024-03-15"]
     ):
         published = observed.loc[observed["release_date"] <= vintage_date].copy()
-        horizons = {}
+        shifts = {}
         for name, variables in {
             "midas": ["midas"],
             "multi": ["multi_fast", "multi_slow"],
             "quarterly": ["quarterly"],
         }.items():
             latest = published.loc[published["variable"].isin(variables), "date"].max()
-            horizons[name] = (
+            shifts[name] = (
                 target_period.ordinal - pd.Timestamp(latest).to_period("Q").ordinal
             )
         vintages.append(
@@ -187,7 +187,7 @@ def sample_mixed_model_combo(seed: int = 2026) -> MixedModelComboSample:
                 regressors=published.drop(columns="release_date").reset_index(
                     drop=True
                 ),
-                horizons=horizons,
+                shifts=shifts,
             )
         )
 
@@ -204,13 +204,13 @@ def sample_mixed_model_combo(seed: int = 2026) -> MixedModelComboSample:
 
 
 def sample_midas_combo(seed: int = 2024) -> MidasComboSample:
-    """Generate two leaves with distinct release horizons for one target.
+    """Generate two leaves with distinct release shifts for one target.
 
     Both leaves observe the same latent process.  The fast leaf is released
     through March 2024, while the slow leaf is released only through
     December 2023.  The target is generated so its current-quarter signal
-    uses the fast leaf's horizon-zero coefficients and its next-quarter
-    signal uses the slow leaf's horizon-one coefficients.
+    uses the fast leaf's shift-zero coefficients and its next-quarter
+    signal uses the slow leaf's shift-one coefficients.
     """
     alpha = 2.25
     h0_coefficients = np.array([0.5, 0.3, 0.2])
@@ -271,12 +271,12 @@ def sample_midas_combo(seed: int = 2024) -> MidasComboSample:
     ):
         leaf_data = regressors.loc[regressors["variable"] == variable]
         latest = pd.Timestamp(leaf_data["date"].max())
-        horizon = target_date.to_period("Q").ordinal - latest.to_period("Q").ordinal
+        shift = target_date.to_period("Q").ordinal - latest.to_period("Q").ordinal
         forecast = alpha + float(_lag_row(target_date, leaf_data, 3) @ coefficients)
         leaves[variable] = ComboLeafTruth(
             variable=variable,
             latest_regressor_date=latest,
-            horizon=horizon,
+            shift=shift,
             coefficients=coefficients.copy(),
             forecast=forecast,
         )

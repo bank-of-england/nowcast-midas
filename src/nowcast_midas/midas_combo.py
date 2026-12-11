@@ -19,11 +19,10 @@ Combination methods
 
 Direct-forecasting date convention
 ----------------------------------
-Direct forecasting fits ``y[t+h] ~ X[t]`` (one model per horizon ``h``).
-When forecasting, the forecast origin is ``T_X``, the latest date with a
-finite regressor value. To forecast
-``y[T+step]`` where ``T`` is the last observed target, the horizon used is the
-gap between the forecast date and the latest regressor: ``h = (T + step) - T_X``.
+Each leaf fits ``y[t+shift] ~ X[t]``. Combo horizon 0 targets the quarter
+after the last observed target, horizon 1 the following quarter, and so on.
+For a given horizon, a leaf's shift is the gap in quarters between that
+target date and the leaf's latest finite regressor.
 """
 
 from __future__ import annotations
@@ -74,8 +73,15 @@ class MidasCombo(_ComboPlots):
         order.
     horizons : int
         Number of application forecast steps (default 3). Each leaf fits
-        the direct horizons required to produce those steps, subject to the
+        the direct shifts required to produce those steps, subject to the
         available target sample.
+
+    Attributes
+    ----------
+    leaf_model_shifts_ : dict[str, list[int]]
+        Shifts requested when fitting each leaf.
+    leaf_forecast_shifts_ : dict[str, list[int | None]]
+        Shift needed by each leaf at each forecast step, or ``None`` if unavailable.
 
     Raises
     ------
@@ -84,6 +90,9 @@ class MidasCombo(_ComboPlots):
     ValueError
         If model names collide or a combination method is invalid.
     """
+
+    leaf_model_shifts_: dict[str, list[int]]
+    leaf_forecast_shifts_: dict[str, list[int | None]]
 
     def __init__(
         self,
@@ -151,14 +160,14 @@ class MidasCombo(_ComboPlots):
 
         # Populated by fit() --------------------------------------------------
         self.target_: pd.Series | None = None
-        self.midas_models_: dict[str, dict[int, FittedMidas]] | None = {}
-        self.ols_models_: dict[str, dict[int, FittedOLS]] | None = {}
-        self.multi_midas_models_: dict[str, dict[int, FittedMultiMidas]] | None = {}
-        self.fitted_: dict[str, pd.Series] | None = {}
+        self.midas_models_: dict[str, dict[int, FittedMidas]] = {}
+        self.ols_models_: dict[str, dict[int, FittedOLS]] = {}
+        self.multi_midas_models_: dict[str, dict[int, FittedMultiMidas]] = {}
+        self.fitted_: dict[str, dict[int, pd.Series | np.ndarray]] = {}
         self.fits_df_: pd.DataFrame = pd.DataFrame()
         self.weights_df_: pd.DataFrame = pd.DataFrame()
 
-        self.combo_weights_: dict[str, dict[str, np.ndarray]] | None = {}
+        self.combo_weights_: dict[str, dict[int, dict[str, np.ndarray]]] = {}
 
         # Populated by forecast() -----------------------------------------------
         self.forecasts_df_: pd.DataFrame = pd.DataFrame()
@@ -206,8 +215,8 @@ class MidasCombo(_ComboPlots):
             target_sorted["value"].to_numpy(dtype=float),
             index=pd.DatetimeIndex(pd.to_datetime(target_sorted["date"])),
         )
-        self.leaf_model_horizons_, self.leaf_forecast_horizons_ = (
-            self._resolve_leaf_horizons()
+        self.leaf_model_shifts_, self.leaf_forecast_shifts_ = (
+            self._resolve_leaf_shifts()
         )
 
         # Reset containers for a fresh fit call
@@ -227,13 +236,9 @@ class MidasCombo(_ComboPlots):
         self.forecasts_df_ = pd.DataFrame()
         self.fits_and_forecasts_df_ = pd.DataFrame()
 
-        # Stage 1: fit each MIDAS leaf at its required direct horizons
+        # Stage 1: fit each leaf at its required target shifts.
         self._fit_midas_models()
-
-        # Stage 1b: fit each quarterly OLS leaf at its required horizons
         self._fit_ols_models()
-
-        # Stage 1c: fit each MultiMIDAS leaf at its required horizons
         self._fit_multi_midas_models()
 
         # Stage 2: fit combination hierarchy at every horizon.
@@ -251,7 +256,7 @@ class MidasCombo(_ComboPlots):
 
         Produces one long-format row per leaf and combination for each
         requested application step. A row is ``NaN`` when its leaf lacks
-        the finite data or fitted direct horizon needed for that step.
+        the finite data or fitted shift needed for that step.
 
         Attributes set:
         - ``self.forecasts_df_``: long-format OOS forecasts
@@ -279,10 +284,9 @@ class MidasCombo(_ComboPlots):
         # ------------------------------------------------------------------
         rows: list[dict] = []
         for step in range(self.horizons):
-            h = step
             forecast_date = last_target + pd.DateOffset(months=3 * (step + 1))
             oos_vals = self._forecast_models(forecast_date)
-            combo_vals = self._forecast_combos(step=step, h=h, oos_vals=oos_vals)
+            combo_vals = self._forecast_combos(step, oos_vals)
             rows.append(
                 {
                     "step": step,
@@ -332,18 +336,18 @@ class MidasCombo(_ComboPlots):
     #  Forecast helpers                                                      #
     # ---------------------------------------------------------------------- #
 
-    def _resolve_leaf_horizons(
+    def _resolve_leaf_shifts(
         self,
     ) -> tuple[dict[str, list[int]], dict[str, list[int | None]]]:
-        """Resolve ragged-edge horizons for each indicator leaf.
+        """Resolve ragged-edge shifts for each indicator leaf.
 
-        For each leaf, determine the direct model horizons needed for
+        For each leaf, determine the direct model shifts needed for
         the requested forecast steps, based on the latest finite regressor
         release shared by that leaf's variables.
         """
         last_target_period = self.target_.index[-1].to_period("Q")
-        forecast_horizons: dict[str, list[int | None]] = {}
-        model_horizons: dict[str, list[int]] = {}
+        forecast_shifts: dict[str, list[int | None]] = {}
+        model_shifts: dict[str, list[int]] = {}
         for name, variables in self.leaf_variables_.items():
             latest_period = self._latest_period(variables)
             required: list[int | None] = []
@@ -352,17 +356,17 @@ class MidasCombo(_ComboPlots):
                     required.append(None)
                     continue
                 target_period = last_target_period + step + 1
-                horizon = target_period.ordinal - latest_period.ordinal
-                required.append(horizon if horizon >= 0 else None)
-            forecast_horizons[name] = required
-            finite = [horizon for horizon in required if horizon is not None]
-            max_horizon = min(
+                shift = target_period.ordinal - latest_period.ordinal
+                required.append(shift if shift >= 0 else None)
+            forecast_shifts[name] = required
+            finite = [shift for shift in required if shift is not None]
+            max_shift = min(
                 max(finite, default=0),
                 max(len(self.target_) - 1, 0),
             )
-            model_horizons[name] = list(range(max_horizon + 1))
+            model_shifts[name] = list(range(max_shift + 1))
 
-        return model_horizons, forecast_horizons
+        return model_shifts, forecast_shifts
 
     def _latest_period(
         self,
@@ -381,34 +385,34 @@ class MidasCombo(_ComboPlots):
             return None
         return max(latest_dates).to_period("Q")
 
-    def _leaf_horizon(
+    def _leaf_shift(
         self,
         name: str,
         forecast_date: pd.Timestamp,
         regressors: pd.DataFrame | None = None,
     ) -> int | None:
-        """Return a leaf's direct horizon for a common target date."""
+        """Return a leaf's direct shift for a common target date."""
         latest_period = self._latest_period(self.leaf_variables_[name], regressors)
         if latest_period is None:
             return None
-        horizon = (
+        shift = (
             pd.Timestamp(forecast_date).to_period("Q").ordinal - latest_period.ordinal
         )
-        return horizon if horizon >= 0 else None
+        return shift if shift >= 0 else None
 
-    def _source_horizon(self, source: str, step: int) -> int | None:
-        """Return the direct horizon for a source at an application step."""
-        combo_names = {spec.name for spec in self._combo_specs_flat}
-        if source in combo_names:
+    def _source_fit_key(self, source: str, step: int) -> int | None:
+        """Leaf fits are keyed by shift; combination fits are keyed by step."""
+        shifts = self.leaf_forecast_shifts_.get(source)
+        if shifts is None:
             return step
-        return self.leaf_forecast_horizons_.get(source, [None] * self.horizons)[step]
+        return shifts[step] if 0 <= step < len(shifts) else None
 
     def _source_fitted(self, source: str, step: int) -> pd.Series:
         """Return a source's fitted values for one combination step."""
-        horizon = self._source_horizon(source, step)
-        if horizon is None:
+        key = self._source_fit_key(source, step)
+        if key is None:
             return pd.Series(np.nan, index=self.target_.index)
-        fitted = self.fitted_.get(source, {}).get(horizon)
+        fitted = self.fitted_.get(source, {}).get(key)
         if fitted is None:
             return pd.Series(np.nan, index=self.target_.index)
         return pd.Series(fitted, index=self.target_.index)
@@ -420,7 +424,7 @@ class MidasCombo(_ComboPlots):
     ) -> dict[str, float]:
         """Forecast every leaf at one common target date.
 
-        Each leaf selects the direct forecast horizon implied by its own
+        Each leaf selects the direct forecast shift implied by its own
         latest finite regressor release.  This allows leaves with different
         publication lags to forecast the same target quarter.
         """
@@ -437,8 +441,8 @@ class MidasCombo(_ComboPlots):
                 source["variable"] == variable,
                 ["date", "value"],
             ].sort_values("date")
-            horizon = self._leaf_horizon(variable, forecast_date, source)
-            if horizon is None or horizon not in mdl.fits_:
+            shift = self._leaf_shift(variable, forecast_date, source)
+            if shift is None or shift not in mdl.fits_:
                 out[variable] = np.nan
                 continue
             if isinstance(mdl, MIDAS):
@@ -455,7 +459,7 @@ class MidasCombo(_ComboPlots):
                     continue
             fc = mdl.forecast(reg)
             matching = fc.loc[
-                fc["horizon"] == horizon,
+                fc["shift"] == shift,
                 "value",
             ]
             out[variable] = float(matching.iloc[0]) if len(matching) else np.nan
@@ -468,13 +472,13 @@ class MidasCombo(_ComboPlots):
                 source["variable"].isin(var_names),
                 ["date", "variable", "value"],
             ].sort_values(["variable", "date"])
-            horizon = self._leaf_horizon(name, forecast_date, source)
-            if horizon is None or horizon not in mdl.fits_:
+            shift = self._leaf_shift(name, forecast_date, source)
+            if shift is None or shift not in mdl.fits_:
                 out[name] = np.nan
                 continue
             fc = mdl.forecast(reg)
             matching = fc.loc[
-                fc["horizon"] == horizon,
+                fc["shift"] == shift,
                 "value",
             ]
             out[name] = float(matching.iloc[0]) if len(matching) else np.nan
@@ -484,7 +488,6 @@ class MidasCombo(_ComboPlots):
     def _forecast_combos(
         self,
         step: int,
-        h: int,
         oos_vals: dict[str, float],
     ) -> dict[str, float]:
         """Combine indicator forecasts using the OOS weight row.
@@ -493,7 +496,7 @@ class MidasCombo(_ComboPlots):
         horizon, estimated from the full in-sample history, for
         out-of-sample use. Every application step/horizon reads that same
         row; the row already varies by horizon because each horizon has
-        its own ``combo_weights_[name][h]`` array. Falls back to the last
+        its own ``combo_weights_[name][step]`` array. Falls back to the last
         finite in-sample weight if that slot is NaN (e.g. ``method='average'``,
         whose weight arrays have no such extra row).
         """
@@ -505,7 +508,7 @@ class MidasCombo(_ComboPlots):
         # combo's already-computed OOS value from ``available`` below.
         available: dict[str, float] = dict(oos_vals)
         for cspec in self._combo_specs_flat:
-            combo_w = self.combo_weights_.get(cspec.name, {}).get(h)
+            combo_w = self.combo_weights_.get(cspec.name, {}).get(step)
             if combo_w is None:
                 out[cspec.name] = np.nan
                 available[cspec.name] = np.nan
@@ -604,14 +607,15 @@ class MidasCombo(_ComboPlots):
 
         rows: list[dict] = []
         for step in range(self.horizons):
-            h = step
-            forecast_date = last_target + pd.DateOffset(months=3 * (h + 1))
+            forecast_date = last_target + pd.DateOffset(months=3 * (step + 1))
             oos_vals = self._forecast_models(forecast_date, regressors=regressors)
-            combo_vals = self._forecast_combos(step=step, h=h, oos_vals=oos_vals)
+            combo_vals = self._forecast_combos(step, oos_vals)
             available = {**oos_vals, **combo_vals}
 
             if spec_name in combo_names:
-                eff_weights = self._effective_leaf_weights(spec_name, h, T, available)
+                eff_weights = self._effective_leaf_weights(
+                    spec_name, step, T, available
+                )
             else:
                 # A leaf model decomposes with effective weight 1.
                 eff_weights = {spec_name: 1.0}
@@ -631,7 +635,7 @@ class MidasCombo(_ComboPlots):
                     total_contrib = sum(contrib for _, contrib, _ in comp_rows)
                     rows.append(
                         {
-                            "horizon": h,
+                            "horizon": step,
                             "date": forecast_date,
                             "component": model_name,
                             "contribution": w_eff * total_contrib,
@@ -642,7 +646,7 @@ class MidasCombo(_ComboPlots):
                 for comp, contrib, cw in comp_rows:
                     rows.append(
                         {
-                            "horizon": h,
+                            "horizon": step,
                             "date": forecast_date,
                             "component": f"{model_name}::{comp}",
                             "contribution": w_eff * contrib,
@@ -821,7 +825,9 @@ class MidasCombo(_ComboPlots):
         lines.append("\n  Individual MIDAS Models:")
         lines.append(thin)
         for spec in self.midas_specs:
-            model = self.midas_models_.get(spec.variable, {}).get(horizon)
+            shift = self._source_fit_key(spec.variable, horizon)
+            models = self.midas_models_.get(spec.variable, {})
+            model = models.get(shift) if shift is not None else None
             if model is not None:
                 rmse = float(np.sqrt(model.residuals @ model.residuals / model.nobs))
                 lines.append(
@@ -876,15 +882,32 @@ class MidasCombo(_ComboPlots):
     #  Stage 1: MIDAS models                                                 #
     # ---------------------------------------------------------------------- #
 
+    def _leaf_fits_by_step(self, name: str, fits: pd.DataFrame) -> pd.DataFrame:
+        """Label leaf fits with the combo step that uses each shift."""
+        step_by_shift = {
+            shift: step
+            for step, shift in enumerate(self.leaf_forecast_shifts_[name])
+            if shift is not None
+        }
+        selected = fits.loc[fits["shift"].isin(step_by_shift)]
+        return pd.DataFrame(
+            {
+                "date": selected["date"],
+                "horizon": selected["shift"].map(step_by_shift).astype(int),
+                "value": selected["value"],
+                "spec": name,
+            }
+        )
+
     def _fit_midas_models(self) -> None:
-        """Fit individual MIDAS models for each spec across all horizons."""
+        """Fit individual MIDAS models for each spec across all shifts."""
         T = len(self.target_)
         if not hasattr(self, "midas_instances_"):
             self.midas_instances_ = {}
 
         midas_dfs_list = []
         for spec in self.midas_specs:
-            horizons = self.leaf_model_horizons_[spec.variable]
+            shifts = self.leaf_model_shifts_[spec.variable]
             var_data = self.regressors_.loc[
                 self.regressors_["variable"] == spec.variable
             ].sort_values("date")
@@ -900,7 +923,7 @@ class MidasCombo(_ComboPlots):
                 n_lags=spec.n_lags,
                 n_pars_weights=spec.n_pars_weights,
                 estimator=spec.estimator,
-                horizons=horizons,
+                shifts=shifts,
                 start_lag=spec.start_lag,
                 n_ar_lags=spec.n_ar_lags,
                 dummy_periods=spec.dummy_periods,
@@ -909,26 +932,25 @@ class MidasCombo(_ComboPlots):
             try:
                 model.fit(target_df, regressor_df)
 
-                fits_h0 = model.fits_df_.loc[model.fits_df_["horizon"] == horizons[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
 
                 if (
                     spec.minimum_sample_size is not None
-                    and len(fits_h0["value"]) < spec.minimum_sample_size
+                    and len(fits_shift0["value"]) < spec.minimum_sample_size
                 ):
                     raise ValueError()
 
-                # Collect model.fits_df_ with spec column for accumulation
-                midas_df = model.fits_df_.copy()
-                midas_df["spec"] = spec.variable
-                midas_dfs_list.append(midas_df)
+                midas_dfs_list.append(
+                    self._leaf_fits_by_step(spec.variable, model.fits_df_)
+                )
             except ValueError:
                 warnings.warn(
                     f"Insufficient data for '{spec.variable}'",
                     RuntimeWarning,
                     stacklevel=2,
                 )
-                for h in horizons:
-                    self.fitted_[spec.variable][h] = pd.Series(
+                for shift in shifts:
+                    self.fitted_[spec.variable][shift] = pd.Series(
                         np.full(T, np.nan), index=self.target_.index
                     )
                 continue
@@ -938,12 +960,12 @@ class MidasCombo(_ComboPlots):
             # with the exact target dates it covers, so .loc alignment is direct.
             self.midas_instances_[spec.variable] = model
 
-            for h, fit in model.fits_.items():
-                self.midas_models_[spec.variable][h] = fit
+            for shift, fit in model.fits_.items():
+                self.midas_models_[spec.variable][shift] = fit
 
                 s = pd.Series(np.full(T, np.nan), index=self.target_.index)
                 s.loc[fit.fitted_values.index] = fit.fitted_values
-                self.fitted_[spec.variable][h] = s
+                self.fitted_[spec.variable][shift] = s
 
         # Concat all MIDAS fits DataFrames once at end
         if midas_dfs_list:
@@ -954,7 +976,7 @@ class MidasCombo(_ComboPlots):
 
         Fitted values are mapped back into the full T-length target
         array (NaN where lags / dummies were missing) and stored under
-        ``self.fitted_[spec.variable][h]`` so that `ComboSpec`
+        ``self.fitted_[spec.variable][shift]`` so that `ComboSpec`
         nodes can consume them transparently.
         """
         T = len(self.target_)
@@ -966,7 +988,7 @@ class MidasCombo(_ComboPlots):
 
         ols_dfs_list = []
         for spec in self.ols_specs:
-            horizons = self.leaf_model_horizons_[spec.variable]
+            shifts = self.leaf_model_shifts_[spec.variable]
             regressor_df = self.regressors_.loc[
                 self.regressors_["variable"] == spec.variable,
                 ["date", "value"],
@@ -975,7 +997,7 @@ class MidasCombo(_ComboPlots):
             model = OLS(
                 n_lags=spec.n_lags,
                 start_lag=spec.start_lag,
-                horizons=horizons,
+                shifts=shifts,
                 n_ar_lags=spec.n_ar_lags,
                 dummy_periods=spec.dummy_periods,
             )
@@ -983,28 +1005,27 @@ class MidasCombo(_ComboPlots):
             try:
                 model.fit(target_df, regressor_df)
 
-                fits_h0 = model.fits_df_.loc[model.fits_df_["horizon"] == horizons[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
 
                 if (
                     spec.minimum_sample_size is not None
-                    and len(fits_h0["value"]) < spec.minimum_sample_size
+                    and len(fits_shift0["value"]) < spec.minimum_sample_size
                 ):
                     raise ValueError()
                     # This follows the EViews implementation, but the check must
-                    # also cover other horizons.
+                    # also cover other shifts.
 
-                # Collect model.fits_df_ with spec column for accumulation
-                ols_df = model.fits_df_.copy()
-                ols_df["spec"] = spec.variable
-                ols_dfs_list.append(ols_df)
+                ols_dfs_list.append(
+                    self._leaf_fits_by_step(spec.variable, model.fits_df_)
+                )
             except ValueError:
                 warnings.warn(
                     f"Insufficient data for OLSSpec '{spec.variable}'",
                     RuntimeWarning,
                     stacklevel=2,
                 )
-                for h in horizons:
-                    self.fitted_[spec.variable][h] = pd.Series(
+                for shift in shifts:
+                    self.fitted_[spec.variable][shift] = pd.Series(
                         np.full(T, np.nan), index=self.target_.index
                     )
                 continue
@@ -1012,12 +1033,12 @@ class MidasCombo(_ComboPlots):
             # Map fitted values back into the full T-length target array.
             self.ols_instances_[spec.variable] = model
 
-            for h, fit in model.fits_.items():
-                self.ols_models_[spec.variable][h] = fit
+            for shift, fit in model.fits_.items():
+                self.ols_models_[spec.variable][shift] = fit
 
                 s = pd.Series(np.full(T, np.nan), index=self.target_.index)
                 s.loc[fit.fitted_values.index] = fit.fitted_values
-                self.fitted_[spec.variable][h] = s
+                self.fitted_[spec.variable][shift] = s
 
         # Concat all OLS fits DataFrames and append to existing self.fits_df_
         if ols_dfs_list:
@@ -1035,7 +1056,7 @@ class MidasCombo(_ComboPlots):
 
         Fitted values are mapped back into the full T-length target
         array (NaN where lags were missing) and stored under
-        ``self.fitted_[spec.name][h]``.
+        ``self.fitted_[spec.name][shift]``.
         """
         T = len(self.target_)
         target_df = pd.DataFrame(
@@ -1043,7 +1064,7 @@ class MidasCombo(_ComboPlots):
         )
 
         for spec in self.multi_midas_specs:
-            horizons = self.leaf_model_horizons_[spec.name]
+            shifts = self.leaf_model_shifts_[spec.name]
             # Collect all variable names referenced by this spec
             var_names = [
                 v.variable if isinstance(v, VariableSpec) else v for v in spec.variables
@@ -1059,7 +1080,7 @@ class MidasCombo(_ComboPlots):
                 n_lags=spec.n_lags,
                 n_pars_weights=spec.n_pars_weights,
                 estimator=spec.estimator,
-                horizons=horizons,
+                shifts=shifts,
                 start_lag=spec.start_lag,
                 n_ar_lags=spec.n_ar_lags,
                 dummy_periods=spec.dummy_periods,
@@ -1068,15 +1089,15 @@ class MidasCombo(_ComboPlots):
             try:
                 model.fit(target_df, regressor_df)
 
-                fits_h0 = model.fits_df_.loc[model.fits_df_["horizon"] == horizons[0]]
+                fits_shift0 = model.fits_df_.loc[model.fits_df_["shift"] == shifts[0]]
 
                 if (
                     spec.minimum_sample_size is not None
-                    and len(fits_h0["value"]) < spec.minimum_sample_size
+                    and len(fits_shift0["value"]) < spec.minimum_sample_size
                 ):
                     raise ValueError()
                     # This follows the EViews implementation, but the check must
-                    # also cover other horizons.
+                    # also cover other shifts.
 
             except ValueError:
                 warnings.warn(
@@ -1084,21 +1105,25 @@ class MidasCombo(_ComboPlots):
                     RuntimeWarning,
                     stacklevel=2,
                 )
-                for h in horizons:
-                    self.fitted_[spec.name][h] = np.full(T, np.nan)
+                for shift in shifts:
+                    self.fitted_[spec.name][shift] = np.full(T, np.nan)
                 continue
 
             valid_indices = np.where(model.valid_mask_)[0]
             self.multi_midas_instances_[spec.name] = model
+            self.fits_df_ = pd.concat(
+                [self.fits_df_, self._leaf_fits_by_step(spec.name, model.fits_df_)],
+                ignore_index=True,
+            )
 
-            for h, fit in model.fits_.items():
-                self.multi_midas_models_[spec.name][h] = fit
+            for shift, fit in model.fits_.items():
+                self.multi_midas_models_[spec.name][shift] = fit
 
                 fitted = np.full(T, np.nan)
                 n_fit = len(fit.fitted_values)
-                target_indices = valid_indices[:n_fit] + h
+                target_indices = valid_indices[:n_fit] + shift
                 fitted[target_indices] = fit.fitted_values
-                self.fitted_[spec.name][h] = fitted
+                self.fitted_[spec.name][shift] = fitted
 
     def _fit_combo(self, spec: ComboSpec, horizon: int) -> None:
         source_names = list(spec.source_names)

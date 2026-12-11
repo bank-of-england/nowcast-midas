@@ -42,15 +42,11 @@ class MIDAS(_MIDASPlots):
     estimator : str | None
         ``'ols'`` or ``'nls'``.  Defaults to ``'ols'`` for
         unrestricted/almon, ``'nls'`` otherwise.
-    horizons : list[int] | None
-        Explicit list of forecast horizons to fit, e.g. ``[0, 1, 4]``.
-        ``None`` (default) is treated as ``[0]``, i.e. nowcast only / no
-        multi-step forecasts.  This is a *list of horizon indices*, unlike
-        ``MidasCombo(horizons: int)``, which is a *count* of application
-        forecast steps.  The MIDAS model uses a direct forecasting approach,
-        so each horizon is estimated as a separate model with the target
-        variable shifted accordingly y[t+h] ~ X[t]  (direct h-step
-        forecasting).
+    shifts : list[int] | None
+        Target offsets in quarters, e.g. ``[0, 1, 4]``. Each shift fits
+        ``y[t+shift] ~ X[t]``. The default ``[0]`` pairs observations
+        from the same quarter. ``MidasCombo(horizons=...)`` instead counts
+        forecast steps from the last observed target.
     start_lag : int
         Index of the first high-frequency lag to include (default 0).
     n_ar_lags : int
@@ -74,7 +70,7 @@ class MIDAS(_MIDASPlots):
         n_lags: int = 6,
         n_pars_weights: int = 2,
         estimator: str | None = None,
-        horizons: list[int] | None = None,
+        shifts: list[int] | None = None,
         start_lag: int = 0,
         n_ar_lags: int = 0,
         dummy_periods: list[pd.Timestamp] | None = None,
@@ -97,25 +93,25 @@ class MIDAS(_MIDASPlots):
         elif estimator == "ols" and method not in _OLS_METHODS:
             raise ValueError(f"OLS only valid for {_OLS_METHODS}, not '{method}'.")
 
-        if horizons is not None:
-            if not isinstance(horizons, list) or not all(
-                isinstance(h, int) for h in horizons
+        if shifts is not None:
+            if not isinstance(shifts, list) or not all(
+                isinstance(shift, int) for shift in shifts
             ):
-                raise ValueError("horizons must be a list of integers.")
-            if any(h < 0 for h in horizons):
-                raise ValueError("horizons must be non-negative integers.")
+                raise ValueError("shifts must be a list of integers.")
+            if any(shift < 0 for shift in shifts):
+                raise ValueError("shifts must be non-negative integers.")
 
-        self.horizons = horizons if horizons is not None else [0]
+        self.shifts = shifts if shifts is not None else [0]
         self.estimator = estimator
         self.start_lag = start_lag
 
-        # Populated by fit() — one FittedMidas per horizon
+        # Populated by fit() — one FittedMidas per shift
         self.fits_: dict[int, FittedMidas] = {}
         self.fits_df_: pd.DataFrame | None = None
         # Indicator name reported in the ``spec`` column of ``forecast()``.
         self._variable_name: str = "target"
 
-        # Populated by forecast() (DataFrame, multi-horizon)
+        # Populated by forecast() (DataFrame, multi-shift)
         self.forecasts_df_: pd.DataFrame | None = None
 
     # -- Fitting -----------------------------------------------------------
@@ -145,7 +141,7 @@ class MIDAS(_MIDASPlots):
         ------
         ValueError
             If either input is missing a required column, the target has
-            missing values, or a horizon is unsupported.
+            missing values, or a shift is unsupported.
         """
 
         if not {"date", "value"}.issubset(target.columns):
@@ -191,59 +187,55 @@ class MIDAS(_MIDASPlots):
             valid &= ~np.any(np.isnan(Y_ar), axis=1)
         self.valid_mask_ = valid
 
-        # Fit one model per horizon: y[t+h] ~ X[t]  (direct h-step forecasting)
+        # Fit one model per shift: y[t+h] ~ X[t]  (direct h-step forecasting)
         T = len(y)
-        max_horizon = max(self.horizons)
-        if max_horizon >= T:
+        max_shift = max(self.shifts)
+        if max_shift >= T:
             raise ValueError(
-                f"Maximum horizon {max_horizon} exceeds number of observations {T}."
+                f"Maximum shift {max_shift} exceeds number of observations {T}."
             )
 
         self.fits_ = {}
         all_dates = []
-        all_horizons = []
+        all_shifts = []
         all_values = []
 
-        for h in self.horizons:
+        for shift in self.shifts:
             # Align direct forecasts so y_{t+h} uses regressors observed at t.
             # Dummies align with y (target frequency), not X.
-            source_valid = valid[: T - h]
-            X_h = X[: T - h][source_valid]
-            y_h = y[h:][source_valid]
-            D_h = D[h:][source_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - h][source_valid]
-            dates_h = target_dates_np[h:][source_valid]
-            fit = self._fit_single_horizon(y_h, X_h, D_h, Y_ar_h)
+            source_valid = valid[: T - shift]
+            X_h = X[: T - shift][source_valid]
+            y_h = y[shift:][source_valid]
+            D_h = D[shift:][source_valid] if D is not None else None
+            Y_ar_h = Y_ar[: T - shift][source_valid]
+            dates_h = target_dates_np[shift:][source_valid]
+            fit = self._fit_single_shift(y_h, X_h, D_h, Y_ar_h)
             fit.dates = dates_h
             fit.fitted_values = pd.Series(
                 fit.fitted_values, index=pd.DatetimeIndex(dates_h)
             )
-            self.fits_[h] = fit
+            self.fits_[shift] = fit
 
             # Accumulate arrays for long-format DataFrame
             all_dates.extend(dates_h)
-            all_horizons.extend([h] * len(dates_h))
+            all_shifts.extend([shift] * len(dates_h))
             all_values.extend(fit.fitted_values.values)
 
         # Create long-format DataFrame once
         self.fits_df_ = pd.DataFrame(
-            {
-                "date": all_dates,
-                "horizon": all_horizons,
-                "value": all_values,
-            }
+            {"date": all_dates, "shift": all_shifts, "value": all_values}
         )
 
         return self
 
-    def _fit_single_horizon(
+    def _fit_single_shift(
         self,
         y: np.ndarray,
         X: np.ndarray,
         D: np.ndarray | None = None,
         Y_ar: np.ndarray | None = None,
     ) -> FittedMidas:
-        """Fit one horizon from pre-built NumPy arrays.
+        """Fit one shift from pre-built NumPy arrays.
 
         Parameters
         ----------
@@ -428,24 +420,17 @@ class MIDAS(_MIDASPlots):
         self,
         regressors_forecast: pd.DataFrame,
     ) -> pd.DataFrame:
-        """Compute one out-of-sample point forecast per fitted horizon.
+        """Compute one out-of-sample point forecast per fitted shift.
 
         Notes
         -----
         Direct-forecasting date convention:
         Let ``T_X`` be the date of the **latest finite regressor observation**
         (trailing rows with missing values do not advance the information
-        date).  The fitted relation is ``y[t+h] ~ X[t]``.  Evaluating
-        the horizon-``h`` model on ``X`` at ``T_X`` therefore forecasts the
-        target ``h`` periods after ``T_X``:
-
-            forecast_date(h) = T_X + h    (in quarters)
-
-        Equivalently, if ``T`` is the date of the last observed ``y`` and
-        ``step = forecast_date - T``, then the horizon needed to reach
-        ``y[T+step]`` from ``X[T_X]`` is ``h = (T + step) - T_X``.  So a
-        nowcast (``h=0``) of ``y[T+1]`` is only possible when ``X[T+1]``
-        is available (``T_X = T+1``).
+        date). The fitted relation is ``y[t+shift] ~ X[t]``, so the
+        forecast targets the quarter ``T_X + shift``. If ``T`` is the
+        last observed target quarter, combo horizon 0 targets ``T+1``.
+        It needs shift 0 when ``T_X = T+1``, or shift 1 when ``T_X = T``.
 
         Parameters
         ----------
@@ -455,8 +440,8 @@ class MIDAS(_MIDASPlots):
         Returns
         -------
         pd.DataFrame
-            Long-format forecasts with columns ``date``, ``horizon``,
-            ``spec``, ``value`` — one row per fitted horizon.  ``spec`` is
+            Long-format forecasts with columns ``date``, ``shift``,
+            ``spec``, ``value`` — one row per fitted shift.  ``spec`` is
             the indicator name (the regressor ``variable`` value, else
             ``"target"``).
 
@@ -469,7 +454,7 @@ class MIDAS(_MIDASPlots):
             raise RuntimeError("Not fitted.  Call fit() first.")
 
         # Date of the latest available regressor (``T_X``).  Direct
-        # forecasting fits ``y[t+h] ~ X[t]``, so the horizon-h model
+        # forecasting fits ``y[t+h] ~ X[t]``, so the shift-h model
         # evaluated on X at T_X forecasts the target at ``T_X + h``.
         forecast_origin = _latest_finite_regressor_date(regressors_forecast)
 
@@ -488,8 +473,8 @@ class MIDAS(_MIDASPlots):
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
             w = np.asarray(fit.beta * fit.weights)
             forecast_val = float(fit.alpha)
 
@@ -518,14 +503,14 @@ class MIDAS(_MIDASPlots):
             rows.append(
                 {
                     "date": forecast_date,
-                    "horizon": h,
+                    "shift": shift,
                     "spec": self._variable_name,
                     "value": forecast_val,
                 }
             )
 
         self.forecasts_df_ = pd.DataFrame(
-            rows, columns=["date", "horizon", "spec", "value"]
+            rows, columns=["date", "shift", "spec", "value"]
         )
         return self.forecasts_df_
 
@@ -538,7 +523,7 @@ class MIDAS(_MIDASPlots):
     ) -> pd.DataFrame:
         """Additive component decomposition of each out-of-sample forecast.
 
-        Splits every horizon's point forecast into additive components that
+        Splits every shift's point forecast into additive components that
         sum back to the forecast value produced by `forecast()`:
 
             forecast[h] = intercept + MIDAS-block + dummies + AR-lags
@@ -559,9 +544,9 @@ class MIDAS(_MIDASPlots):
         Returns
         -------
         pd.DataFrame
-            Long-format decomposition with columns ``horizon``, ``date``,
+            Long-format decomposition with columns ``shift``, ``date``,
             ``component``, ``contribution`` and ``weight``.  Contributions
-            sum to the forecast value at every horizon.  Horizons whose
+            sum to the forecast value at every shift.  Shifts whose
             forecast is undefined (e.g. missing AR lags) emit no rows.
 
         Raises
@@ -573,7 +558,7 @@ class MIDAS(_MIDASPlots):
             raise RuntimeError("Not fitted.  Call fit() first.")
 
         # Identical date convention to forecast(): the latest available
-        # regressor date ``T_X``; horizon-h forecasts target ``T_X + h``.
+        # regressor date ``T_X``; shift-h forecasts target ``T_X + h``.
         forecast_origin = _latest_finite_regressor_date(regressors_forecast)
 
         x_row = _build_lag_matrix(
@@ -591,18 +576,18 @@ class MIDAS(_MIDASPlots):
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
             phi = fit.phi
 
             # If the AR block is required but unavailable, forecast() returns
-            # NaN for this horizon; emit no decomposition rows for it.
+            # NaN for this shift; emit no decomposition rows for it.
             if len(phi) > 0 and np.any(np.isnan(y_ar)):
                 continue
 
-            horizon_rows: list[dict] = [
+            shift_rows: list[dict] = [
                 {
-                    "horizon": h,
+                    "shift": shift,
                     "date": forecast_date,
                     "component": "intercept",
                     "contribution": float(fit.alpha),
@@ -613,9 +598,9 @@ class MIDAS(_MIDASPlots):
             # MIDAS regressor block (single weighted-regressor component).
             if not np.any(np.isnan(x_row)):
                 w = np.asarray(fit.beta * fit.weights)
-                horizon_rows.append(
+                shift_rows.append(
                     {
-                        "horizon": h,
+                        "shift": shift,
                         "date": forecast_date,
                         "component": regressor_name,
                         "contribution": float(x_row[0] @ w),
@@ -632,9 +617,9 @@ class MIDAS(_MIDASPlots):
                 for i, g in enumerate(gamma):
                     contrib = float(d_row[0, i] * g)
                     if contrib != 0.0:
-                        horizon_rows.append(
+                        shift_rows.append(
                             {
-                                "horizon": h,
+                                "shift": shift,
                                 "date": forecast_date,
                                 "component": f"dummy_{i}",
                                 "contribution": contrib,
@@ -644,9 +629,9 @@ class MIDAS(_MIDASPlots):
 
             # AR components (one per lag).
             for k, p in enumerate(phi):
-                horizon_rows.append(
+                shift_rows.append(
                     {
-                        "horizon": h,
+                        "shift": shift,
                         "date": forecast_date,
                         "component": f"ar_lag{k + 1}",
                         "contribution": float(y_ar[k] * p),
@@ -654,22 +639,22 @@ class MIDAS(_MIDASPlots):
                     }
                 )
 
-            rows.extend(horizon_rows)
+            rows.extend(shift_rows)
 
         return pd.DataFrame(
-            rows, columns=["horizon", "date", "component", "contribution", "weight"]
+            rows, columns=["shift", "date", "component", "contribution", "weight"]
         )
 
     # -- Summary ----------------------------------------------------------------
 
-    def summary(self, horizon: int | None = None) -> str:
+    def summary(self, shift: int | None = None) -> str:
         """Print a formatted text summary of the fitted model and return it.
 
         Parameters
         ----------
-        horizon : int | None
-            Which horizon to summarise.  When ``None`` (default) all
-            fitted horizons are printed in sequence.
+        shift : int | None
+            Which shift to summarise.  When ``None`` (default) all
+            fitted shifts are printed in sequence.
 
         Returns
         -------
@@ -684,14 +669,14 @@ class MIDAS(_MIDASPlots):
         if not self.fits_:
             raise RuntimeError("Not fitted. Call fit() first.")
 
-        horizons = [horizon] if horizon is not None else sorted(self.fits_.keys())
-        text = "\n".join(self._summary_single(h) for h in horizons)
+        shifts = [shift] if shift is not None else sorted(self.fits_.keys())
+        text = "\n".join(self._summary_single(shift) for shift in shifts)
         print(text)
         return text
 
-    def _summary_single(self, horizon: int) -> str:
-        """Build the summary text for a single horizon."""
-        fit = self.fits_[horizon]
+    def _summary_single(self, shift: int) -> str:
+        """Build the summary text for a single shift."""
+        fit = self.fits_[shift]
         sse = float(fit.residuals @ fit.residuals)
         rmse = float(np.sqrt(sse / fit.nobs))
         est = "scipy LM + analytic Jacobian" if self.estimator == "nls" else "OLS"
@@ -705,7 +690,7 @@ class MIDAS(_MIDASPlots):
             sep,
             f"  Method / Estimator : {self.method} / {est}",
             f"  Lags (n_lags)      : {self.n_lags}",
-            f"  Horizon            : {horizon}",
+            f"  Shift              : {shift}",
             f"  Observations       : {fit.nobs}",
             thin,
             f"  alpha : {fit.alpha: .6f}",
@@ -734,7 +719,7 @@ class MIDAS(_MIDASPlots):
 @dataclass
 class FittedMidas:
     """Stores the fitted parameters and diagnostics for a single
-    MIDAS regression at a specific horizon.
+    MIDAS regression at a specific shift.
 
     Attributes
     ----------

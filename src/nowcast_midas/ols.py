@@ -35,7 +35,7 @@ def _fit_parameters_are_finite(fit: FittedOLS) -> bool:
 
 @dataclass
 class FittedOLS:
-    """Fitted result for one forecast horizon.
+    """Fitted result for one forecast shift.
 
     Attributes
     ----------
@@ -78,8 +78,8 @@ class OLS:
         Number of quarterly lags (default 1, i.e. contemporaneous only).
     start_lag : int
         Index of the first lag to include (default 0).
-    horizons : list[int] | None
-        Direct-forecast horizons (default ``[0]``).
+    shifts : list[int] | None
+        Target offsets in quarters for ``y[t+shift] ~ X[t]`` (default ``[0]``).
     n_ar_lags : int
         Number of autoregressive lags of the dependent variable to include
         (default 0 = no AR terms).  When > 0, the model becomes
@@ -98,7 +98,7 @@ class OLS:
         self,
         n_lags: int = 1,
         start_lag: int = 0,
-        horizons: list[int] | None = None,
+        shifts: list[int] | None = None,
         n_ar_lags: int = 0,
         dummy_periods: list[pd.Timestamp] | None = None,
     ) -> None:
@@ -107,23 +107,23 @@ class OLS:
         if n_ar_lags < 0:
             raise ValueError("n_ar_lags must be >= 0")
 
-        if horizons is not None:
-            if not isinstance(horizons, list) or not all(
-                isinstance(h, int) for h in horizons
+        if shifts is not None:
+            if not isinstance(shifts, list) or not all(
+                isinstance(shift, int) for shift in shifts
             ):
-                raise ValueError("horizons must be a list of integers.")
-            if any(h < 0 for h in horizons):
-                raise ValueError("horizons must be non-negative integers.")
+                raise ValueError("shifts must be a list of integers.")
+            if any(shift < 0 for shift in shifts):
+                raise ValueError("shifts must be non-negative integers.")
 
         self.n_lags = n_lags
         self.start_lag = start_lag
-        self.horizons = horizons if horizons is not None else [0]
+        self.shifts = shifts if shifts is not None else [0]
         self.n_ar_lags = n_ar_lags
         self.dummy_periods = dummy_periods
 
-        # Populated by fit() — one FittedOLS per horizon
+        # Populated by fit() — one FittedOLS per shift
         self.fits_: dict[int, FittedOLS] = {}
-        # Populated by fit() — long-format DataFrame (date, horizon, value)
+        # Populated by fit() — long-format DataFrame (date, shift, value)
         self.fits_df_: pd.DataFrame | None = None
         # Mask (length T) of target rows with finite X and D values.
         self.valid_mask_: np.ndarray | None = None
@@ -149,7 +149,7 @@ class OLS:
         ------
         ValueError
             If either input has invalid columns, missing target values, or
-            an unsupported horizon.
+            an unsupported shift.
         """
         if not {"date", "value"}.issubset(target.columns):
             raise ValueError("target DataFrame must have 'date' and 'value' columns.")
@@ -187,7 +187,7 @@ class OLS:
         Y_ar = _build_ar_lag_matrix(y, self.n_ar_lags)
 
         # Keep rows with finite target, lag, dummy, and own-lag values. Keep
-        # this mask aligned with the full target so direct horizons retain
+        # this mask aligned with the full target so direct shifts retain
         # their original calendar pairing.
         valid = np.isfinite(y) & np.all(np.isfinite(X), axis=1)
         if D is not None:
@@ -197,59 +197,55 @@ class OLS:
         self.valid_mask_ = valid
 
         T = len(y)
-        max_horizon = max(self.horizons)
+        max_shift = max(self.shifts)
         if any(
-            h >= T or not (valid[: T - h] & np.isfinite(y[h:])).any()
-            for h in self.horizons
+            shift >= T or not (valid[: T - shift] & np.isfinite(y[shift:])).any()
+            for shift in self.shifts
         ):
             raise ValueError(
-                f"Maximum horizon {max_horizon} exceeds valid observations "
+                f"Maximum shift {max_shift} exceeds valid observations "
                 f"{int(valid.sum())}."
             )
 
         self.fits_ = {}
         all_dates = []
-        all_horizons = []
+        all_shifts = []
         all_values = []
 
-        for h in self.horizons:
-            origin_valid = valid[: T - h] & np.isfinite(y[h:])
-            X_h = X[: T - h][origin_valid]
-            y_h = y[h:][origin_valid]
-            D_h = D[h:][origin_valid] if D is not None else None
-            Y_ar_h = Y_ar[: T - h][origin_valid]
-            dates_h = target_dates_np[h:][origin_valid]
-            fit = self._fit_single_horizon(y_h, X_h, D_h, Y_ar_h)
+        for shift in self.shifts:
+            origin_valid = valid[: T - shift] & np.isfinite(y[shift:])
+            X_h = X[: T - shift][origin_valid]
+            y_h = y[shift:][origin_valid]
+            D_h = D[shift:][origin_valid] if D is not None else None
+            Y_ar_h = Y_ar[: T - shift][origin_valid]
+            dates_h = target_dates_np[shift:][origin_valid]
+            fit = self._fit_single_shift(y_h, X_h, D_h, Y_ar_h)
             fit.dates = dates_h
             fit.fitted_values = pd.Series(
                 fit.fitted_values, index=pd.DatetimeIndex(dates_h)
             )
-            self.fits_[h] = fit
+            self.fits_[shift] = fit
 
             # Accumulate arrays for long-format DataFrame
             all_dates.extend(dates_h)
-            all_horizons.extend([h] * len(dates_h))
+            all_shifts.extend([shift] * len(dates_h))
             all_values.extend(fit.fitted_values.values)
 
         # Create long-format DataFrame once
         self.fits_df_ = pd.DataFrame(
-            {
-                "date": all_dates,
-                "horizon": all_horizons,
-                "value": all_values,
-            }
+            {"date": all_dates, "shift": all_shifts, "value": all_values}
         )
 
         return self
 
-    def _fit_single_horizon(
+    def _fit_single_shift(
         self,
         y: np.ndarray,
         X: np.ndarray,
         D: np.ndarray | None = None,
         Y_ar: np.ndarray | None = None,
     ) -> FittedOLS:
-        """Fit one horizon from pre-aligned arrays."""
+        """Fit one shift from pre-aligned arrays."""
         y = np.asarray(y, dtype=float).ravel()
         X = np.atleast_2d(np.asarray(X, dtype=float))
         T, n_regressors = X.shape
@@ -305,11 +301,11 @@ class OLS:
         self,
         regressors_forecast: pd.DataFrame,
     ) -> pd.DataFrame:
-        """Compute one out-of-sample point forecast per fitted horizon.
+        """Compute one out-of-sample point forecast per fitted shift.
 
         Direct-forecasting date convention (see `MIDAS.forecast()`):
         with ``T_X`` the latest available regressor date and the model
-        fitted as ``y[t+h] ~ X[t]``, the horizon-h forecast targets
+        fitted as ``y[t+h] ~ X[t]``, the shift-h forecast targets
         ``forecast_date = T_X + h``.
 
         Parameters
@@ -320,8 +316,8 @@ class OLS:
         Returns
         -------
         pd.DataFrame
-            Long-format forecasts with columns ``date``, ``horizon``,
-            ``spec``, ``value`` — one row per fitted horizon.  ``spec`` is
+            Long-format forecasts with columns ``date``, ``shift``,
+            ``spec``, ``value`` — one row per fitted shift.  ``spec`` is
             the regressor ``variable`` value, else ``"target"``.
 
         Raises
@@ -332,7 +328,7 @@ class OLS:
         if not self.fits_:
             raise RuntimeError("Not fitted.  Call fit() first.")
 
-        # Date of the latest finite regressor (``T_X``); horizon-h forecasts
+        # Date of the latest finite regressor (``T_X``); shift-h forecasts
         # the target at ``T_X + h``.
         forecast_origin = _latest_finite_quarterly_date(regressors_forecast)
 
@@ -351,8 +347,8 @@ class OLS:
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
             if not _fit_parameters_are_finite(fit) or np.any(~np.isfinite(x_row)):
                 forecast_val = np.nan
             else:
@@ -372,14 +368,14 @@ class OLS:
             rows.append(
                 {
                     "date": forecast_date,
-                    "horizon": h,
+                    "shift": shift,
                     "spec": self._variable_name,
                     "value": forecast_val,
                 }
             )
 
         self.forecasts_df_ = pd.DataFrame(
-            rows, columns=["date", "horizon", "spec", "value"]
+            rows, columns=["date", "shift", "spec", "value"]
         )
         return self.forecasts_df_
 
@@ -392,7 +388,7 @@ class OLS:
     ) -> pd.DataFrame:
         """Additive component decomposition of each out-of-sample forecast.
 
-        Splits every horizon's point forecast into additive components that
+        Splits every shift's point forecast into additive components that
         sum back to the forecast value produced by `forecast()`:
 
             forecast[h] = intercept + sum_k coef_k * X[t-k] + dummies + AR-lags
@@ -413,9 +409,9 @@ class OLS:
         Returns
         -------
         pd.DataFrame
-            Long-format decomposition with columns ``horizon``, ``date``,
+            Long-format decomposition with columns ``shift``, ``date``,
             ``component``, ``contribution`` and ``weight``.  Contributions
-            sum to the forecast value at every horizon.  Horizons whose
+            sum to the forecast value at every shift.  Shifts whose
             forecast is undefined (e.g. missing lags or AR lags) emit no rows.
 
         Raises
@@ -427,7 +423,7 @@ class OLS:
             raise RuntimeError("Not fitted.  Call fit() first.")
 
         # Identical date convention to forecast(): the latest finite
-        # regressor date ``T_X``; horizon-h forecasts target ``T_X + h``.
+        # regressor date ``T_X``; shift-h forecasts target ``T_X + h``.
         forecast_origin = _latest_finite_quarterly_date(regressors_forecast)
 
         x_date = np.array([np.datetime64(forecast_origin, "ns")])
@@ -446,19 +442,19 @@ class OLS:
 
         rows: list[dict] = []
         base_period = forecast_origin.to_period("Q")
-        for h, fit in sorted(self.fits_.items()):
-            forecast_date = (base_period + h).end_time.normalize()
+        for shift, fit in sorted(self.fits_.items()):
+            forecast_date = (base_period + shift).end_time.normalize()
 
             # If a required block is unavailable, forecast() returns NaN for
-            # this horizon; emit no decomposition rows for it.
+            # this shift; emit no decomposition rows for it.
             if not _fit_parameters_are_finite(fit) or np.any(~np.isfinite(x_row)):
                 continue
             if len(fit.phi) > 0 and np.any(~np.isfinite(y_ar)):
                 continue
 
-            horizon_rows: list[dict] = [
+            shift_rows: list[dict] = [
                 {
-                    "horizon": h,
+                    "shift": shift,
                     "date": forecast_date,
                     "component": "intercept",
                     "contribution": float(fit.intercept),
@@ -472,9 +468,9 @@ class OLS:
                 name = (
                     regressor_name if self.n_lags == 1 else f"{regressor_name}_lag{lag}"
                 )
-                horizon_rows.append(
+                shift_rows.append(
                     {
-                        "horizon": h,
+                        "shift": shift,
                         "date": forecast_date,
                         "component": name,
                         "contribution": float(x_row[0, k] * c),
@@ -490,9 +486,9 @@ class OLS:
                 for i, g in enumerate(fit.gamma):
                     contrib = float(d_row[0, i] * g)
                     if contrib != 0.0:
-                        horizon_rows.append(
+                        shift_rows.append(
                             {
-                                "horizon": h,
+                                "shift": shift,
                                 "date": forecast_date,
                                 "component": f"dummy_{i}",
                                 "contribution": contrib,
@@ -502,9 +498,9 @@ class OLS:
 
             # AR components (one per lag).
             for k, p in enumerate(fit.phi):
-                horizon_rows.append(
+                shift_rows.append(
                     {
-                        "horizon": h,
+                        "shift": shift,
                         "date": forecast_date,
                         "component": f"ar_lag{k + 1}",
                         "contribution": float(y_ar[k] * p),
@@ -512,8 +508,8 @@ class OLS:
                     }
                 )
 
-            rows.extend(horizon_rows)
+            rows.extend(shift_rows)
 
         return pd.DataFrame(
-            rows, columns=["horizon", "date", "component", "contribution", "weight"]
+            rows, columns=["shift", "date", "component", "contribution", "weight"]
         )

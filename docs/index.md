@@ -68,7 +68,7 @@ soft = ComboSpec(
 )
 final = ComboSpec("final", sources=[soft, ols_quarterly_1], method="regression")
 
-model = MidasCombo(combo_specs=final, horizons=3)  # horizons is a COUNT, not an index
+model = MidasCombo(combo_specs=final, horizons=3)  # forecast the next three quarters
 model.fit(target=target_df, regressors=regressors_df)
 
 forecasts = model.forecast()  # long format: one row per (spec, horizon step)
@@ -88,7 +88,7 @@ then [Worked examples](examples/core_models.md) for runnable end-to-end scripts.
 
 * **[User Guide — MIDAS model](guide/midas_model.md)** — the
   single-indicator estimator: weighting schemes, OLS/NLS, AR lags,
-  dummies, multi-horizon estimation and forecasting.
+  dummies, fitting at multiple target shifts, and forecasting.
 * **[User Guide — SC-MIDAS pipeline](guide/sc_midas.md)** — the
   high-level `MidasCombo`: input layout, spec tree, fitting,
   combination weights and the long-format OOS forecast table.

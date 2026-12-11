@@ -9,7 +9,7 @@ Read the [user manual](docs/index.md) for the full guide.
 * MIDAS regression with Almon, exponential-Almon, Beta and unrestricted lag polynomials.
 * Quarterly OLS counterpart (`OLS` / `OLSSpec`) for hard quarterly
   indicators, sharing the same forecasting and dummy interface.
-* Direct multi-horizon forecasting: one model per horizon `h`, fit and stored together.
+* Direct forecasting: fit `y[t+shift]` on `X[t]` for each requested shift in quarters.
 * Outlier dummies on the target (`dummy_periods`) absorbed at the target frequency.
 * End-to-end combination pipeline `MidasCombo`:
     * Average, inverse-error (`mae`, `mse`, `rmse`) and regression
@@ -74,7 +74,7 @@ soft = ComboSpec(
 )
 final = ComboSpec("final", sources=[soft, ols_quarterly_1], method="regression")
 
-model = MidasCombo(combo_specs=final, horizons=3)  # horizons is a COUNT, not an index
+model = MidasCombo(combo_specs=final, horizons=3)  # forecast the next three quarters
 model.fit(target=target_df, regressors=regressors_df)
 
 oos = model.forecast()  # long format: one row per (spec, horizon step);
@@ -82,6 +82,13 @@ oos = model.forecast()  # long format: one row per (spec, horizon step);
 print(oos.head())
 model.summary(horizon=0)  # prints and returns the text
 ```
+
+`horizon` is a zero-based **forecast step**: horizon 0 is the first quarter
+after the last observed target. A **shift** counts quarters from an indicator
+to the target it predicts. At horizon 0, an indicator already in the target
+quarter uses shift 0; one last observed a quarter earlier uses shift 1.
+Standalone `MIDAS`, `OLS`, and `MultiMIDAS` take `shifts=[...]` and report
+`shift` in their fit, forecast, and decomposition tables.
 
 This is the same example as [`docs/index.md`](docs/index.md); runnable end-to-end scripts are in [`examples/`](examples/) and rendered in
 [Worked examples](docs/examples/core_models.md).

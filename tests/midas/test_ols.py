@@ -17,7 +17,7 @@ def _simulate_ols(
     coef: list[float] | None = None,
     noise: float = 0.1,
     seed: int = 0,
-    horizon: int = 0,
+    shift: int = 0,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float, np.ndarray]:
     """Generate quarterly target and regressor following
 
@@ -36,11 +36,11 @@ def _simulate_ols(
     x = rng.standard_normal(n_obs)  # contemporaneous regressor at each quarter
 
     # Fill y with pure noise everywhere first (so target has no NaNs even at
-    # the leading rows where X has missing lags / horizon shift makes the
+    # the leading rows where X has missing lags / shift shift makes the
     # signal undefined). The model only uses rows where X is fully populated.
     y = alpha + noise * rng.standard_normal(n_obs)
     for s in range(n_obs):
-        t = s - horizon  # corresponding X row index
+        t = s - shift  # corresponding X row index
         if n_lags - 1 <= t < n_obs:
             signal = alpha + float(np.dot(coef_arr, x[t - n_lags + 1 : t + 1][::-1]))
             y[s] = signal + noise * rng.standard_normal()
@@ -96,35 +96,35 @@ class TestOLSEstimation:
         np.testing.assert_allclose(fit.fitted_values + fit.residuals, y_valid)
 
 
-class TestOLSHorizons:
-    """Direct-forecasting alignment ``y[t+h] ~ X[t]`` at multiple horizons."""
+class TestOLSShifts:
+    """Direct-forecasting alignment ``y[t+h] ~ X[t]`` at multiple shifts."""
 
-    def test_horizon_dgp_recovery(self):
+    def test_shift_dgp_recovery(self):
         """At h=2 the model should recover the DGP used at lead 2."""
         h = 2
         target, regressors, alpha, coef = _simulate_ols(
-            n_obs=400, alpha=2.0, coef=[1.0], noise=0.05, seed=4, horizon=h
+            n_obs=400, alpha=2.0, coef=[1.0], noise=0.05, seed=4, shift=h
         )
-        model = OLS(n_lags=1, horizons=[h]).fit(target, regressors)
+        model = OLS(n_lags=1, shifts=[h]).fit(target, regressors)
         fit = model.fits_[h]
 
         np.testing.assert_allclose(fit.intercept, alpha, atol=ATOL)
         np.testing.assert_allclose(fit.coef, coef, atol=ATOL)
 
-    def test_multi_horizon_fit_lengths(self):
+    def test_multi_shift_fit_lengths(self):
         target, regressors, _, _ = _simulate_ols(n_obs=120, noise=0.1, seed=5)
-        horizons = [0, 1, 2, 3]
-        model = OLS(n_lags=1, horizons=horizons).fit(target, regressors)
+        shifts = [0, 1, 2, 3]
+        model = OLS(n_lags=1, shifts=shifts).fit(target, regressors)
 
-        assert set(model.fits_.keys()) == set(horizons)
-        # At horizon h: T_valid - h observations.
+        assert set(model.fits_.keys()) == set(shifts)
+        # At shift h: T_valid - h observations.
         T_valid = int(model.valid_mask_.sum())
-        for h in horizons:
+        for h in shifts:
             assert model.fits_[h].nobs == T_valid - h
 
-    def test_only_specified_horizons_fitted(self):
+    def test_only_specified_shifts_fitted(self):
         target, regressors, _, _ = _simulate_ols(n_obs=80, seed=6)
-        model = OLS(n_lags=1, horizons=[1, 3]).fit(target, regressors)
+        model = OLS(n_lags=1, shifts=[1, 3]).fit(target, regressors)
         assert set(model.fits_.keys()) == {1, 3}
 
 
@@ -160,10 +160,10 @@ class TestOLSValidation:
         with pytest.raises(ValueError, match="n_lags"):
             OLS(n_lags=0)
 
-    def test_horizon_too_large_raises(self):
+    def test_shift_too_large_raises(self):
         target, regressors, _, _ = _simulate_ols(n_obs=10, seed=8)
-        with pytest.raises(ValueError, match="horizon"):
-            OLS(horizons=[20]).fit(target, regressors)
+        with pytest.raises(ValueError, match="shift"):
+            OLS(shifts=[20]).fit(target, regressors)
 
     def test_target_with_nan_raises(self):
         target, regressors, _, _ = _simulate_ols(n_obs=50, seed=9)
@@ -218,21 +218,21 @@ class TestOLSForecastDecomp:
         target, regressors, _, _ = _simulate_ols(
             n_obs=200, coef=[2.0], noise=0.05, seed=11
         )
-        model = OLS(n_lags=1, horizons=[0, 1, 2]).fit(target, regressors)
+        model = OLS(n_lags=1, shifts=[0, 1, 2]).fit(target, regressors)
 
         fc = model.forecast(regressors)
         decomp = model.forecast_decomp(regressors, regressor_name="x")
 
         assert list(decomp.columns) == [
-            "horizon",
+            "shift",
             "date",
             "component",
             "contribution",
             "weight",
         ]
         for h in [0, 1, 2]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-9)
 
         # intercept carries weight 1.0; the single regressor carries its coef.
@@ -245,7 +245,7 @@ class TestOLSForecastDecomp:
         target, regressors, _, _ = _simulate_ols(
             n_obs=300, coef=[1.0, -0.5, 0.3], noise=0.05, seed=12
         )
-        model = OLS(n_lags=3, horizons=[0, 1]).fit(target, regressors)
+        model = OLS(n_lags=3, shifts=[0, 1]).fit(target, regressors)
 
         fc = model.forecast(regressors)
         decomp = model.forecast_decomp(regressors, regressor_name="x")
@@ -253,15 +253,15 @@ class TestOLSForecastDecomp:
         components = set(decomp["component"])
         assert {"x_lag0", "x_lag1", "x_lag2"}.issubset(components)
         for h in [0, 1]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-8)
 
     def test_sum_to_forecast_with_ar_lags(self):
         target, regressors, _, _ = _simulate_ols(
             n_obs=200, coef=[1.5], noise=0.05, seed=13
         )
-        model = OLS(n_lags=1, horizons=[0, 1], n_ar_lags=2).fit(target, regressors)
+        model = OLS(n_lags=1, shifts=[0, 1], n_ar_lags=2).fit(target, regressors)
 
         fc = model.forecast(regressors)
         decomp = model.forecast_decomp(regressors, regressor_name="x")
@@ -269,8 +269,8 @@ class TestOLSForecastDecomp:
         components = set(decomp["component"])
         assert {"ar_lag1", "ar_lag2"}.issubset(components)
         for h in [0, 1]:
-            s = decomp.loc[decomp["horizon"] == h, "contribution"].sum()
-            f = fc.loc[fc["horizon"] == h, "value"].iloc[0]
+            s = decomp.loc[decomp["shift"] == h, "contribution"].sum()
+            f = fc.loc[fc["shift"] == h, "value"].iloc[0]
             np.testing.assert_allclose(s, f, atol=1e-8)
 
     @pytest.mark.parametrize("trailing_value", [np.nan, np.inf])
@@ -278,7 +278,7 @@ class TestOLSForecastDecomp:
         self, trailing_value
     ):
         target, regressors = _quarterly_fixture()
-        model = OLS(n_lags=2, horizons=[0, 1, 2]).fit(target, regressors)
+        model = OLS(n_lags=2, shifts=[0, 1, 2]).fit(target, regressors)
         extended = pd.concat(
             [
                 regressors,
@@ -305,11 +305,9 @@ class TestOLSForecastDecomp:
         ]
         assert list(pd.to_datetime(forecast["date"])) == expected_dates
         assert set(pd.to_datetime(decomposition["date"])) == set(expected_dates)
-        for horizon in [0, 1, 2]:
+        for shift in [0, 1, 2]:
             decomposition_sum = decomposition.loc[
-                decomposition["horizon"] == horizon, "contribution"
+                decomposition["shift"] == shift, "contribution"
             ].sum()
-            forecast_value = forecast.loc[forecast["horizon"] == horizon, "value"].iloc[
-                0
-            ]
+            forecast_value = forecast.loc[forecast["shift"] == shift, "value"].iloc[0]
             np.testing.assert_allclose(decomposition_sum, forecast_value)

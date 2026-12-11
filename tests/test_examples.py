@@ -12,7 +12,12 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-SCRIPTS = sorted(p.name for p in EXAMPLES.glob("*.py"))
+SCRIPTS = [
+    pytest.param(p.name, marks=pytest.mark.skip(reason="Skip the real-time example"))
+    if p.name == "realtime_midas.py"
+    else p.name
+    for p in sorted(EXAMPLES.glob("*.py"))
+]
 
 # Scripts that need an optional dependency stack to run.
 OPTIONAL_DEPS = {

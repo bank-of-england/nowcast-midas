@@ -8,7 +8,7 @@ its own weighting scheme, lag length and start lag.
 
 ## Model
 
-For each forecast horizon $h$ the model is
+For each target shift $h$ (in quarters), the model is
 
 $$
 y_{t+h} \;=\; \alpha
@@ -100,7 +100,7 @@ model = MultiMIDAS(
     variables=["monthly_1", "monthly_2"],
     method="almon",
     n_lags=6,
-    horizons=[0, 1],
+    shifts=[0, 1],
 )
 model.fit(target, regressors)
 ```
@@ -118,7 +118,7 @@ model = MultiMIDAS(
         VariableSpec("monthly_2", method="almon", n_lags=3),
         VariableSpec("quarterly_1", frequency="QE", n_lags=2),
     ],
-    horizons=[0, 1],
+    shifts=[0, 1],
 )
 model.fit(target, regressors)
 ```
@@ -129,7 +129,7 @@ ignored for quarterly variables.
 
 ## Outputs
 
-After `fit`, results for each horizon are stored in `model.fits_[h]`
+After `fit`, results for each shift are stored in `model.fits_[h]`
 ([`FittedMultiMidas`](../api.md#nowcast_midas.multi_midas.FittedMultiMidas)):
 
 * `alpha`, `gamma` (dummy coefficients), `phi` (AR coefficients).
@@ -156,21 +156,21 @@ fc = model.forecast(regressors)
 ```
 
 `forecast` returns a **long-format** DataFrame with one row per fitted
-horizon and the columns `date`, `horizon`, `spec`, `value`.  `spec` is
+shift and the columns `date`, `shift`, `spec`, `value`.  `spec` is
 the `"+"`-joined regressor variable names (a MultiMIDAS forecast is a
 single joint prediction).  Monthly and quarterly lag rows are built
-independently, and a missing lag in any regressor anchors that horizon's
+independently, and a missing lag in any regressor anchors that shift's
 forecast to NaN.
 
 `fit()` additionally stores the long-format in-sample fitted values as
-`model.fits_df_` (`date`, `horizon`, `value`), and `forecast()` stores its
+`model.fits_df_` (`date`, `shift`, `value`), and `forecast()` stores its
 result as `model.forecasts_df_`.
 
 ```python
 dec = model.forecast_decomp(regressors)
 ```
 
-`forecast_decomp` splits each horizon's forecast into additive components
+`forecast_decomp` splits each shift's forecast into additive components
 — one row per regressor block plus `intercept`, `dummy_i` and `ar_lagk`
 — that sum back to the forecast. See
 [Interpreting decompositions](decomposition.md).
@@ -200,5 +200,5 @@ forecasts = pipe.forecast()
 ```
 
 The fitted MultiMIDAS model is exposed via
-`pipe.multi_midas_instances_[name]` and its per-horizon `FittedMultiMidas`
+`pipe.multi_midas_instances_[name]` and its per-shift `FittedMultiMidas`
 under `pipe.multi_midas_models_[name][h]`.

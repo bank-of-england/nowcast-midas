@@ -10,7 +10,7 @@ import pandas as pd
 
 @dataclass(frozen=True)
 class MidasCoefficientTruth:
-    """Known parameters for one direct forecasting horizon."""
+    """Known parameters for one direct forecasting shift."""
 
     theta_true: np.ndarray
     beta: float
@@ -25,7 +25,7 @@ class MidasTruth:
     target_date: pd.Timestamp
     target_value: float
     alpha: float
-    coefficients_by_horizon: dict[int, MidasCoefficientTruth]
+    coefficients_by_shift: dict[int, MidasCoefficientTruth]
     n_lags: int
     n_pars_weights: int
     dummy_periods: tuple[pd.Timestamp, ...]
@@ -41,7 +41,7 @@ class MidasVintage:
     regressors: pd.DataFrame
     target_train: pd.DataFrame
     latest_regressor_date: pd.Timestamp
-    horizon: int
+    shift: int
     expected_lag_rows: np.ndarray
     expected_valid_rows: np.ndarray
     independent_forecast: float
@@ -64,7 +64,7 @@ class MidasSample:
             drop=True
         )
 
-    def forecast_truth(self, regressors: pd.DataFrame, horizon: int) -> float:
+    def forecast_truth(self, regressors: pd.DataFrame, shift: int) -> float:
         """Calculate a forecast from truth and the independent calendar lookup."""
         finite = regressors.loc[np.isfinite(regressors["value"])]
         info_date = pd.Timestamp(finite["date"].max())
@@ -74,8 +74,8 @@ class MidasSample:
             self.truth.n_lags,
             _month_within_quarter(regressors),
         )
-        forecast_date = (info_date.to_period("Q") + horizon).end_time.normalize()
-        coefficients = self.truth.coefficients_by_horizon[horizon]
+        forecast_date = (info_date.to_period("Q") + shift).end_time.normalize()
+        coefficients = self.truth.coefficients_by_shift[shift]
         value = self.truth.alpha + float(row @ coefficients.effective_coefficients)
         if forecast_date in self.truth.dummy_periods:
             dummy_index = self.truth.dummy_periods.index(forecast_date)
@@ -189,14 +189,14 @@ def sample_midas(
             [0.32403955, 0.25746031, 0.19264817, 0.13575687, 0.09009508]
         ),
     }
-    horizon_weights_by_method = {
+    shift_weights_by_method = {
         "almon": np.array([0.3, 0.252, 0.204, 0.156, 0.108]),
         "unrestricted": np.array([0.4, 0.3, 0.2, 0.1, 0.02]),
         "exp_almon": np.array(
             [0.26679189, 0.23662318, 0.20163698, 0.16508639, 0.12986156]
         ),
     }
-    theta_by_horizon = {
+    theta_by_shift = {
         "almon": {
             0: np.array([0.28571429, -0.04285714]),
             1: np.array([0.3, -0.048]),
@@ -214,27 +214,27 @@ def sample_midas(
             1: np.array([2.0, 5.0]),
         },
     }
-    beta_by_horizon = {0: 1.0, 1: 1.0}
+    beta_by_shift = {0: 1.0, 1: 1.0}
     if method in ("exp_almon", "beta"):
-        beta_by_horizon[1] = 1.02
+        beta_by_shift[1] = 1.02
     if method == "beta":
-        weights_by_method[method] = _beta_weights(theta_by_horizon[method][0], n_lags)
-        horizon_weights_by_method[method] = _beta_weights(
-            theta_by_horizon[method][1], n_lags
+        weights_by_method[method] = _beta_weights(theta_by_shift[method][0], n_lags)
+        shift_weights_by_method[method] = _beta_weights(
+            theta_by_shift[method][1], n_lags
         )
-        beta_by_horizon[1] = 1.04
+        beta_by_shift[1] = 1.04
     weights = weights_by_method[method]
-    horizon_weights = horizon_weights_by_method[method]
-    coefficients_by_horizon = {
-        horizon: MidasCoefficientTruth(
-            theta_true=theta_by_horizon[method][horizon],
-            beta=beta_by_horizon[horizon],
-            effective_coefficients=beta_by_horizon[horizon]
-            * (weights if horizon == 0 else horizon_weights),
+    shift_weights = shift_weights_by_method[method]
+    coefficients_by_shift = {
+        shift: MidasCoefficientTruth(
+            theta_true=theta_by_shift[method][shift],
+            beta=beta_by_shift[shift],
+            effective_coefficients=beta_by_shift[shift]
+            * (weights if shift == 0 else shift_weights),
         )
-        for horizon in (0, 1)
+        for shift in (0, 1)
     }
-    horizon_coefficients = coefficients_by_horizon[1].effective_coefficients
+    shift_coefficients = coefficients_by_shift[1].effective_coefficients
 
     target_dates = pd.date_range("2019-03-31", periods=21, freq="QE")
     monthly_dates = pd.date_range("2018-01-31", "2024-06-30", freq="ME")
@@ -281,11 +281,11 @@ def sample_midas(
         signals[quarter] = signal
         monthly_values.extend([month_one, month_two, month_three])
         next_signal = (
-            horizon_coefficients[0] * month_three
-            + horizon_coefficients[1] * month_two
-            + horizon_coefficients[2] * month_one
-            + horizon_coefficients[3] * previous_month_three
-            + horizon_coefficients[4] * previous_month_two
+            shift_coefficients[0] * month_three
+            + shift_coefficients[1] * month_two
+            + shift_coefficients[2] * month_one
+            + shift_coefficients[3] * previous_month_three
+            + shift_coefficients[4] * previous_month_two
         )
         previous_month_zero = previous_month_three
         previous_month_two = month_two
@@ -317,7 +317,7 @@ def sample_midas(
         target_date=pd.Timestamp(target_dates[-1]),
         target_value=float(target_values[-1]),
         alpha=alpha,
-        coefficients_by_horizon=coefficients_by_horizon,
+        coefficients_by_shift=coefficients_by_shift,
         n_lags=n_lags,
         n_pars_weights=n_pars_weights,
         dummy_periods=dummy_periods,
@@ -338,10 +338,8 @@ def sample_midas(
         latest = pd.Timestamp(
             regressors.loc[np.isfinite(regressors["value"]), "date"].max()
         )
-        horizon = (
-            truth.target_date.to_period("Q").ordinal - latest.to_period("Q").ordinal
-        )
-        forecast_weights = truth.coefficients_by_horizon[horizon].effective_coefficients
+        shift = truth.target_date.to_period("Q").ordinal - latest.to_period("Q").ordinal
+        forecast_weights = truth.coefficients_by_shift[shift].effective_coefficients
         expected_forecast = alpha + float(
             _calendar_lag_row(
                 latest, regressors, n_lags, _month_within_quarter(regressors)
@@ -355,7 +353,7 @@ def sample_midas(
                 regressors=regressors,
                 target_train=target.iloc[:-1].copy(),
                 latest_regressor_date=latest,
-                horizon=horizon,
+                shift=shift,
                 expected_lag_rows=expected[:-1],
                 expected_valid_rows=valid[:-1],
                 independent_forecast=expected_forecast,

@@ -19,7 +19,7 @@ def _residual_std(fit: FittedMidas, estimator: str) -> float:
     Parameters
     ----------
     fit : FittedMidas
-        Fitted result for a single horizon.
+        Fitted result for a single shift.
     estimator : str
         ``'ols'`` or ``'nls'``.
 
@@ -41,7 +41,7 @@ def _ols_fit_se(fit: FittedMidas, estimator: str) -> np.ndarray:
     Parameters
     ----------
     fit : FittedMidas
-        Fitted result for a single horizon (must have ``A`` populated).
+        Fitted result for a single shift (must have ``A`` populated).
     estimator : str
         ``'ols'`` or ``'nls'``.
 
@@ -72,7 +72,7 @@ def _ols_weight_se(
     Parameters
     ----------
     fit : FittedMidas
-        Fitted result for a single horizon (must have ``A`` populated).
+        Fitted result for a single shift (must have ``A`` populated).
     estimator : str
         ``'ols'`` or ``'nls'``.
     method : str
@@ -284,7 +284,7 @@ def sample_data(
     beta_: float = 1.0,
     noise: float = 0.5,
     seed: int = 42,
-    horizon: int = 0,
+    shift: int = 0,
     method: str = "exp_almon",
     theta_true: list[float] | np.ndarray | None = None,
     n_ar_lags: int = 0,
@@ -300,8 +300,8 @@ def sample_data(
               + sum_{k=1..p} phi[k-1] * y[t+h-k]
               + noise``,
 
-    where *h* is the *horizon* parameter and *p* = ``n_ar_lags``.  When
-    ``horizon=0`` and ``n_ar_lags=0`` (default) this reduces to the
+    where *h* is the *shift* parameter and *p* = ``n_ar_lags``.  When
+    ``shift=0`` and ``n_ar_lags=0`` (default) this reduces to the
     contemporaneous ``y[t] ~ X[t]``.
 
     Parameters
@@ -318,7 +318,7 @@ def sample_data(
         Noise standard deviation (default 0.5).
     seed : int
         Random seed (default 42).
-    horizon : int
+    shift : int
         Forecast lead used to generate the relationship
         ``y[t+h] ~ X[t]`` (default 0).
     method : str
@@ -347,7 +347,7 @@ def sample_data(
     Raises
     ------
     ValueError
-        If the requested autoregressive lags, forecast horizon, or
+        If the requested autoregressive lags, forecast shift, or
         autoregressive coefficient length is invalid for the sample.
 
     Examples
@@ -406,36 +406,34 @@ def sample_data(
     dates_q = dates_q[valid]
 
     T = X.shape[0]
-    if horizon < 0 or horizon >= T:
-        raise ValueError(f"horizon must be in [0, {T - 1}], got {horizon}.")
+    if shift < 0 or shift >= T:
+        raise ValueError(f"shift must be in [0, {T - 1}], got {shift}.")
 
     # Generate target from known X, weights, and (optionally) own lags.
     # DGP:  y[t+h] = alpha + beta * X[t] @ w
     #               + sum_{k=1..p} phi[k-1] * y[t+h-k] + noise
-    # When MIDAS.fit() processes horizon h it pairs y[h:] with X[:T-h],
-    # so the signal is recovered at the correct horizon.
+    # When MIDAS.fit() processes shift h it pairs y[h:] with X[:T-h],
+    # so the signal is recovered at the correct shift.
     p = n_ar_lags
     if p == 0:
-        if horizon > 0:
+        if shift > 0:
             y = np.empty(T)
-            y[:horizon] = alpha + rng.standard_normal(horizon)
-            y[horizon:] = (
+            y[:shift] = alpha + rng.standard_normal(shift)
+            y[shift:] = (
                 alpha
-                + beta_ * (X[: T - horizon] @ true_weights)
-                + noise * rng.standard_normal(T - horizon)
+                + beta_ * (X[: T - shift] @ true_weights)
+                + noise * rng.standard_normal(T - shift)
             )
         else:
             y = alpha + beta_ * (X @ true_weights) + noise * rng.standard_normal(T)
     else:
-        warmup = p + horizon
+        warmup = p + shift
         if warmup >= T:
-            raise ValueError(
-                f"n_obs too small for n_ar_lags={p} and horizon={horizon}."
-            )
+            raise ValueError(f"n_obs too small for n_ar_lags={p} and shift={shift}.")
         y = np.empty(T)
         y[:warmup] = alpha + rng.standard_normal(warmup)
         for t in range(warmup, T):
-            i = t - horizon
+            i = t - shift
             ar_term = float(phi_true @ y[i - p : i][::-1])
             y[t] = (
                 alpha
@@ -463,7 +461,7 @@ def sample_combo_data(
     seed: int = 42,
     method: str = "exp_almon",
     theta_true: list[float] | np.ndarray | None = None,
-    horizon: int = 0,
+    shift: int = 0,
     outlier_date: str | pd.Timestamp | None = "2020-06-30",
     outlier_size: float = -25.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -471,7 +469,7 @@ def sample_combo_data(
 
     Each monthly indicator ``v`` is drawn iid ``N(0, 1)`` and enters the
     target through its own MIDAS DGP; each quarterly indicator ``z``
-    enters linearly.  With lead ``h = horizon`` the full DGP is:
+    enters linearly.  With lead ``h = shift`` the full DGP is:
 
     ``y[t+h] = alpha + sum_v beta_v * X[v, t] @ w + sum_z gamma_z * Z[z, t]
               + outlier[t+h] + eps``,  with ``eps ~ N(0, noise**2)``.
@@ -511,10 +509,10 @@ def sample_combo_data(
     theta_true : list[float] | np.ndarray | None
         Forwarded to `get_weights()` to
         produce the true monthly lag weights.
-    horizon : int
+    shift : int
         Forecast lead used to generate the relationship
         ``y[t+h] ~ X[t]`` (default 0 = contemporaneous).  Must satisfy
-        ``0 <= horizon < n_quarters``.
+        ``0 <= shift < n_quarters``.
     outlier_date : str | pd.Timestamp | None
         Quarter at which to inject a one-off additive shock to the
         target.  Pass ``None`` to skip.  Default ``'2020-06-30'``.
@@ -536,7 +534,7 @@ def sample_combo_data(
     Raises
     ------
     ValueError
-        If the requested horizon or outlier date is outside the simulated
+        If the requested shift or outlier date is outside the simulated
         sample, or if autoregressive settings are inconsistent.
     """
     from .temporal_weights import get_weights
@@ -557,8 +555,8 @@ def sample_combo_data(
         theta_true = [-0.5, -0.1]
     true_weights = np.asarray(get_weights(method, np.array(theta_true), n_lags))
 
-    if horizon < 0 or horizon >= n_quarters:
-        raise ValueError(f"horizon must be in [0, {n_quarters - 1}], got {horizon}.")
+    if shift < 0 or shift >= n_quarters:
+        raise ValueError(f"shift must be in [0, {n_quarters - 1}], got {shift}.")
 
     rng = np.random.default_rng(seed)
 
@@ -570,7 +568,7 @@ def sample_combo_data(
     # Build monthly regressors (iid N(0,1)) and their per-quarter lag
     # matrices, then the target contribution from each.
     # ------------------------------------------------------------------
-    # Signal contribution: regressor entry at row ``t`` drives y[t+horizon].
+    # Signal contribution: regressor entry at row ``t`` drives y[t+shift].
     monthly_data: dict[str, np.ndarray] = {}
     signal = np.full(n_quarters, alpha, dtype=float)
     for v in monthly_vars:
@@ -588,15 +586,15 @@ def sample_combo_data(
         quarterly_data[v] = z
         signal += gammas[v] * z
 
-    # Shift the signal forward by ``horizon`` quarters: y[t+h] = signal[t] + eps.
-    # The first ``horizon`` quarters of y are unrelated noise (warm-up).
+    # Shift the signal forward by ``shift`` quarters: y[t+h] = signal[t] + eps.
+    # The first ``shift`` quarters of y are unrelated noise (warm-up).
     y = np.empty(n_quarters)
     eps = noise * rng.standard_normal(n_quarters)
-    if horizon == 0:
+    if shift == 0:
         y[:] = signal + eps
     else:
-        y[:horizon] = alpha + noise * rng.standard_normal(horizon)
-        y[horizon:] = signal[: n_quarters - horizon] + eps[horizon:]
+        y[:shift] = alpha + noise * rng.standard_normal(shift)
+        y[shift:] = signal[: n_quarters - shift] + eps[shift:]
 
     # ------------------------------------------------------------------
     # Inject outlier
@@ -652,7 +650,7 @@ def sample_combo_data(
         "gammas": gammas,
         "weights": true_weights,
         "noise": noise,
-        "horizon": horizon,
+        "shift": shift,
         "monthly_vars": list(monthly_vars),
         "quarterly_vars": list(quarterly_vars),
     }

@@ -28,6 +28,7 @@ import pandas as pd
 import forecast_evaluation as fe
 import forecast_realtime as rt
 import news_decomp as nd
+from nowcast_midas import ComboSpec, MidasSpec
 from nowcast_midas.utils import sample_combo_data
 
 target, regressors, _ = sample_combo_data(
@@ -63,17 +64,17 @@ The returned frames use these columns:
 Define the same MIDAS specification for every vintage. The example forecasts
 the quarterly target from one monthly indicator.
 
-`ForecastMIDAS` wraps `MIDAS` for the `forecast_realtime.RealTimeModel`
-runner. The runner filters the vintage table, refits the model, and stores each
-forecast under `label`.
+`ForecastMIDASCombo` wraps a one-indicator combination. At each vintage,
+the runner requests forecast steps and the combo selects the indicator shift
+from its latest release. Standalone adapters that still pass `horizons=` to
+`MIDAS` must switch to `shifts=` and read the `shift` result column.
 
 ```python
-model = rt.models.ForecastMIDAS(
+indicator = MidasSpec("monthly_1", method="almon", n_lags=6)
+model = rt.models.ForecastMIDASCombo(
+    combo_specs=ComboSpec("monthly", sources=[indicator]),
     formula="quarterly_target ~ monthly_1",
-    method="almon",
-    n_lags=6,
-    estimator="ols",
-    horizons=[0, 1],
+    horizons=2,
 )
 rt_model = rt.RealTimeModel(models=model, data=data)
 
