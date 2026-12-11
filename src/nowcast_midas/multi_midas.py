@@ -392,6 +392,7 @@ class MultiMIDAS:
             cols.append(Y_ar)
 
         A = np.hstack(cols)
+        _require_fit_observations(T, A.shape[1])
         coef, *_ = np.linalg.lstsq(A, y, rcond=None)
 
         alpha = float(coef[0])

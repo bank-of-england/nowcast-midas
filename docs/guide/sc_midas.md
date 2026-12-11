@@ -150,6 +150,8 @@ model.fit(target=target, regressors=regressors)
 `horizons` is a **count**. `horizons=3` requests the next three target
 quarters, labelled `horizon=0, 1, 2`. Each leaf's **shift** is the number
 of quarters from its latest finite regressor to the requested target quarter.
+Combo results can differ from version 0.0.3; the
+[upgrade note](midas_model.md#specifying-the-model) lists the changes.
 
 Internally `fit()` runs three stages:
 

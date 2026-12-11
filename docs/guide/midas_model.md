@@ -71,10 +71,37 @@ model = MIDAS(
     target quarters. Which shift supplies each step depends on the latest
     indicator release.
 
-    **Migration:** On `MIDAS`, `OLS`, and `MultiMIDAS`, replace `horizons=`
-    with `shifts=`. For standalone summaries, plots, and data simulators,
-    replace `horizon=` with `shift=`. Read `shift` instead of `horizon` in
-    standalone fit, forecast, and decomposition tables. The combo API is unchanged.
+!!! note "Upgrading from 0.0.3"
+    **Standalone models.** On `MIDAS`, `OLS`, and `MultiMIDAS`, replace
+    `horizons=` with `shifts=`. For summaries, plots, and the data
+    simulators, replace `horizon=` with `shift=`. Fit, forecast, and
+    decomposition tables name the column `shift` instead of `horizon`.
+
+    **`MidasCombo`.** The constructor and the `horizon` columns keep their
+    names, but results can differ:
+
+    * A leaf whose latest indicator falls after the target quarter now
+      forecasts with a negative shift. It used to return `NaN`, so
+      combination weights can change too.
+    * A leaf drops only the shifts it cannot estimate instead of failing
+      entirely.
+    * Leaf rows in `fits_df_` carry the forecast step in `horizon`, not the
+      model shift, and keep only the shifts that some step uses.
+    * `leaf_model_horizons_` and `leaf_forecast_horizons_` are now
+      `leaf_model_shifts_` and `leaf_forecast_shifts_`. `fitted_`,
+      `midas_models_`, `ols_models_`, and `multi_midas_models_` key each
+      leaf by shift, which can be negative.
+
+    **Fixes that change results.**
+
+    * With `n_ar_lags > 0`, forecasts at zero and positive shifts now use
+      the AR lags the model was fitted on, $y_{T_X-1}, \dots, y_{T_X-p}$.
+      They used to take the latest training targets, which differ unless
+      $T_X$ is the quarter after the last training target.
+    * `almon` and `unrestricted` fits in `MIDAS` and `MultiMIDAS` now
+      require at least as many observations as parameters, as `OLS`
+      already did. `MidasCombo` treats a shift below that limit as
+      unavailable.
 
 ### Weighting schemes (`method`)
 
@@ -185,10 +212,11 @@ Mechanics:
   $T+s+1$. The shift required from this indicator is $h=(T+s+1)-T_X$.
 * If the model uses dummies, the dummy row is built at the
   **forecast target date** (consistent with the in-sample alignment).
-* For negative shifts, AR lags use the $p$ quarters immediately before
-  the forecast target. If a required target value is unavailable, the
-  forecast is `NaN`. For zero and positive shifts, the model uses the
-  $p$ most recent training target values.
+* If the model uses AR lags, the forecast takes the $p$ target values
+  before the earlier of $T_X$ and $T_X+h$, matching the fit. For
+  $h \ge 0$ these are $y_{T_X-1}, \dots, y_{T_X-p}$; for $h < 0$ they are
+  the $p$ quarters before the forecast target. If any of them is
+  unavailable, the forecast is `NaN`.
 
 A forecast is out of sample when $T_X+h$ falls after the last training
 target. For example, with $h=-1$ and the last target in Q1, a Q2

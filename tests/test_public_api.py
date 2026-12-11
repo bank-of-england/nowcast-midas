@@ -174,3 +174,37 @@ def test_leading_indicator_keeps_dummies_and_own_lags_on_target_dates(
     assert fc["date"] == target["date"].iloc[-3]
     assert fc["value"] == pytest.approx(y[-3])
     assert model.forecast_decomp(reg)["contribution"].sum() == pytest.approx(y[-3])
+
+
+@pytest.mark.parametrize("shift", [1, 2])
+@pytest.mark.parametrize(
+    ("model_type", "kwargs"),
+    [(MIDAS, {}), (OLS, {}), (MultiMIDAS, {"variables": ["x"]})],
+)
+def test_lagging_indicator_forecast_uses_own_lags_before_indicator_quarter(
+    model_type, kwargs, shift
+):
+    target, reg, _ = sample_combo_data(
+        n_quarters=40,
+        n_lags=1,
+        monthly_vars=["x"],
+        quarterly_vars=[],
+        outlier_date=None,
+    )
+    quarterly = reg.loc[reg["date"].dt.is_quarter_end]
+    x = quarterly["value"].to_numpy()[-len(target) :]
+    y = target["value"].to_numpy(copy=True)
+    for t in range(shift + 1, len(y)):
+        y[t] = 1 + 2 * x[t - shift] + 0.4 * y[t - shift - 1]
+    target["value"] = y
+    # The indicator and the training target end in the same quarter.
+    train = target.iloc[:-shift]
+    reg = quarterly if model_type is OLS else reg
+    reg = reg.loc[reg["date"] <= train["date"].iloc[-1]]
+    model = model_type(n_lags=1, shifts=[shift], n_ar_lags=1, **kwargs).fit(train, reg)
+
+    np.testing.assert_allclose(model.fits_[shift].phi, [0.4])
+    fc = model.forecast(reg).iloc[0]
+    assert fc["date"] == target["date"].iloc[-1]
+    assert fc["value"] == pytest.approx(y[-1])
+    assert model.forecast_decomp(reg)["contribution"].sum() == pytest.approx(y[-1])

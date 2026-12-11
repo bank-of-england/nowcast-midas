@@ -1135,9 +1135,11 @@ def test_unavailable_long_horizon_does_not_discard_shorter_leaf_models():
         horizons=5,
     )
 
-    model.fit(target, regressors)
+    with pytest.warns(RuntimeWarning, match="Skipping shifts"):
+        model.fit(target, regressors)
 
-    assert set(model.midas_models_["x"]) == {0, 1, 2, 3}
+    # Shifts 2 and 3 leave fewer rows than the three almon parameters.
+    assert set(model.midas_models_["x"]) == {0, 1}
     assert len(model.forecast()) == 10
 
 
@@ -1182,11 +1184,13 @@ def test_empty_shift_preserves_other_forecasts_for_each_leaf_type():
         forecasts.loc[0], short.set_index("spec").loc[forecasts.columns, "value"]
     )
     np.testing.assert_allclose(forecasts.loc[0], 8.0)
-    assert forecasts.loc[:1].notna().all().all()
-    assert np.isnan(forecasts.loc[2, "z"])  # Only one row for two OLS parameters.
-    assert forecasts.loc[2, ["x", "joint", "combo"]].notna().all()
-    assert forecasts.loc[3:].isna().all().all()
-    assert set(model.forecast_decomp()["horizon"]) == {0, 1, 2}
+    # Each step needs one more shift, which leaves one fewer training row.
+    # Shift 1 leaves two rows: enough for OLS z (two parameters) but not
+    # for almon x and joint (three parameters).
+    assert forecasts.loc[1, ["z", "combo"]].notna().all()
+    assert forecasts.loc[1, ["x", "joint"]].isna().all()
+    assert forecasts.loc[2:].isna().all().all()
+    assert set(model.forecast_decomp()["horizon"]) == {0, 1}
 
 
 def test_all_nonfinite_leaf_is_available_as_nan_for_every_step():

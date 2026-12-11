@@ -317,6 +317,7 @@ class MIDAS(_MIDASPlots):
         if n_ar > 0:
             A = np.hstack([A, Y_ar])
 
+        _require_fit_observations(len(y), A.shape[1])
         phi_hat, *_ = np.linalg.lstsq(A, y, rcond=None)
 
         alpha = float(phi_hat[0])

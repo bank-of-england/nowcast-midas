@@ -382,16 +382,13 @@ def _fit_shifts(
 def _forecast_ar_lags(
     target: pd.DataFrame, n_lags: int, shift: int, forecast_period: pd.Period
 ) -> np.ndarray:
-    """Return observed own lags, excluding the predicted quarter for leading indicators."""
+    """Return y[min(t, t+shift)-k] for k=1..n_lags, matching the fitted AR lags."""
     if n_lags == 0:
         return np.empty(0)
-    if shift < 0:
-        quarters = pd.to_datetime(target["date"]).dt.to_period("Q")
-        needed = pd.period_range(end=forecast_period - 1, periods=n_lags, freq="Q")
-        return target.set_index(quarters)["value"].reindex(needed[::-1]).to_numpy(float)
-    if len(target) < n_lags:
-        return np.full(n_lags, np.nan)
-    return target["value"].iloc[-n_lags:].to_numpy(dtype=float)[::-1]
+    last = min(forecast_period, forecast_period - shift) - 1
+    quarters = pd.to_datetime(target["date"]).dt.to_period("Q")
+    needed = pd.period_range(end=last, periods=n_lags, freq="Q")
+    return target.set_index(quarters)["value"].reindex(needed[::-1]).to_numpy(float)
 
 
 def sample_data(
