@@ -20,10 +20,9 @@ Install the package with dev dependencies in editable mode:
 pip install -e ".[dev]"
 ```
 
-Install the pre-commit hooks:
+Install both the `pre-commit` and `commit-msg` Git hooks:
 ```bash
 pre-commit install
-pre-commit install --hook-type commit-msg
 ```
 
 The hooks make sure everything is OK:
