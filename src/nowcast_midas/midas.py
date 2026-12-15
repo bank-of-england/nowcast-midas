@@ -20,6 +20,7 @@ from .utils import (
     _forecast_ar_lags,
     _require_fit_observations,
     _shifted_fit_rows,
+    _triangle_vintage_snapshot,
     _validate_shifts,
 )
 
@@ -136,7 +137,8 @@ class MIDAS(_MIDASPlots):
         regressors : pd.DataFrame
             High-frequency (monthly) regressor for a single indicator, with
             (at least) ``date`` and ``value`` columns.  Column order does not
-            matter and extra columns are ignored.
+            matter. An optional ``triangle_vintage_date`` column labels
+            vintage snapshots.
 
         Returns
         -------
@@ -455,6 +457,11 @@ class MIDAS(_MIDASPlots):
         # Date of the latest available regressor (``T_X``).  Direct
         # forecasting fits ``y[t+h] ~ X[t]``, so the shift-h model
         # evaluated on X at T_X forecasts the target at ``T_X + h``.
+        triangle_snapshot = _triangle_vintage_snapshot(
+            regressors_forecast, None, frequency="M"
+        )
+        if triangle_snapshot is not None:
+            regressors_forecast = triangle_snapshot
         forecast_origin = _latest_finite_regressor_date(regressors_forecast)
 
         x_row = _build_lag_matrix(
@@ -552,6 +559,11 @@ class MIDAS(_MIDASPlots):
 
         # Identical date convention to forecast(): the latest available
         # regressor date ``T_X``; shift-h forecasts target ``T_X + h``.
+        triangle_snapshot = _triangle_vintage_snapshot(
+            regressors_forecast, None, frequency="M"
+        )
+        if triangle_snapshot is not None:
+            regressors_forecast = triangle_snapshot
         forecast_origin = _latest_finite_regressor_date(regressors_forecast)
 
         x_row = _build_lag_matrix(

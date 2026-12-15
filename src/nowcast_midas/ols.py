@@ -17,6 +17,7 @@ from .utils import (
     _forecast_ar_lags,
     _require_fit_observations,
     _shifted_fit_rows,
+    _triangle_vintage_snapshot,
     _validate_shifts,
 )
 
@@ -140,7 +141,8 @@ class OLS:
             Quarterly target with (at least) ``date`` and ``value`` columns.
         regressors : pd.DataFrame
             Quarterly regressor for a single variable, with (at least)
-            ``date`` and ``value`` columns.
+            ``date`` and ``value`` columns. An optional
+            ``triangle_vintage_date`` column labels vintage snapshots.
 
         Returns
         -------
@@ -319,6 +321,11 @@ class OLS:
 
         # Date of the latest finite regressor (``T_X``); shift-h forecasts
         # the target at ``T_X + h``.
+        triangle_snapshot = _triangle_vintage_snapshot(
+            regressors_forecast, None, frequency="Q"
+        )
+        if triangle_snapshot is not None:
+            regressors_forecast = triangle_snapshot
         forecast_origin = _latest_finite_quarterly_date(regressors_forecast)
 
         x_date = np.array([np.datetime64(forecast_origin, "ns")])
@@ -408,6 +415,11 @@ class OLS:
 
         # Identical date convention to forecast(): the latest finite
         # regressor date ``T_X``; shift-h forecasts target ``T_X + h``.
+        triangle_snapshot = _triangle_vintage_snapshot(
+            regressors_forecast, None, frequency="Q"
+        )
+        if triangle_snapshot is not None:
+            regressors_forecast = triangle_snapshot
         forecast_origin = _latest_finite_quarterly_date(regressors_forecast)
 
         x_date = np.array([np.datetime64(forecast_origin, "ns")])

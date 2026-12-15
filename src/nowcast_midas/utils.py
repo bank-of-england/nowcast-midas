@@ -128,8 +128,8 @@ def _build_lag_matrix(
         strings/timestamps, or a single date for forecasting.
     regressors : pd.DataFrame
         High-frequency (monthly) data for a **single** indicator.
-        Must contain ``date`` and ``value`` columns.  Rows are sorted by
-        date before the lag matrix is built.
+        Must contain ``date`` and ``value`` columns. An optional
+        ``triangle_vintage_date`` column labels vintage snapshots.
     n_lags : int
         Number of high-frequency lags to include.
     start_lag : int
@@ -154,6 +154,26 @@ def _build_lag_matrix(
     target_dates = np.sort(
         pd.to_datetime(np.atleast_1d(target_dates)).to_numpy(dtype="datetime64[ns]")
     )
+    if "triangle_vintage_date" in regressors.columns:
+        X = np.full((len(target_dates), n_lags), np.nan)
+        for i, target_date in enumerate(target_dates):
+            snapshot = _triangle_vintage_snapshot(
+                regressors, pd.Timestamp(target_date), frequency="M"
+            )
+            if snapshot is None:
+                break
+            finite_dates = snapshot.loc[
+                np.isfinite(snapshot["value"].to_numpy(dtype=float)), "date"
+            ]
+            if finite_dates.empty:
+                continue
+            row = _build_lag_matrix(
+                pd.Timestamp(finite_dates.max()), snapshot, n_lags, start_lag
+            )
+            X[i] = row[0]
+        else:
+            return X
+
     regressors_sorted = regressors.sort_values("date")
     monthly_dates = pd.to_datetime(regressors_sorted["date"]).to_numpy(
         dtype="datetime64[ns]"
@@ -212,7 +232,8 @@ def _build_quarterly_lag_matrix(
         Quarterly target dates.
     regressors : pd.DataFrame
         Quarterly regressor for a **single** indicator, with ``date``
-        and ``value`` columns.
+        and ``value`` columns. An optional ``triangle_vintage_date`` column
+        labels vintage snapshots.
     n_lags : int
         Number of quarterly lags (``>= 1``).
     start_lag : int
@@ -231,6 +252,26 @@ def _build_quarterly_lag_matrix(
         raise ValueError("n_lags must be >= 1.")
 
     target_dates = pd.to_datetime(np.atleast_1d(target_dates))
+    if "triangle_vintage_date" in regressors.columns:
+        X = np.full((len(target_dates), n_lags), np.nan)
+        for i, target_date in enumerate(target_dates):
+            snapshot = _triangle_vintage_snapshot(
+                regressors, pd.Timestamp(target_date), frequency="Q"
+            )
+            if snapshot is None:
+                break
+            finite_dates = snapshot.loc[
+                np.isfinite(snapshot["value"].to_numpy(dtype=float)), "date"
+            ]
+            if finite_dates.empty:
+                continue
+            row = _build_quarterly_lag_matrix(
+                pd.Timestamp(finite_dates.max()), snapshot, n_lags, start_lag
+            )
+            X[i] = row[0]
+        else:
+            return X
+
     regressors_sorted = regressors.sort_values("date")
     q_dates = pd.to_datetime(regressors_sorted["date"]).to_numpy(dtype="datetime64[ns]")
     q_values = regressors_sorted["value"].to_numpy(dtype=float)
@@ -260,6 +301,77 @@ def _build_quarterly_lag_matrix(
         )
     X = np.asarray(rows, dtype=float)
     return X
+
+
+def _triangle_vintage_snapshot(
+    regressors: pd.DataFrame,
+    target_date: pd.Timestamp | None,
+    *,
+    frequency: str,
+) -> pd.DataFrame | None:
+    """Select the vintage whose latest finite date aligns with a target."""
+    column = "triangle_vintage_date"
+    if column not in regressors.columns:
+        return None
+
+    has_vintage = regressors[column].notna()
+    blank_vintages = (
+        regressors[column].astype("string").str.strip().eq("").fillna(False)
+    )
+    has_vintage &= ~blank_vintages
+    if not has_vintage.any():
+        return None
+
+    vintage_dates = pd.to_datetime(
+        regressors[column].where(has_vintage), errors="coerce"
+    )
+    invalid = has_vintage & vintage_dates.isna()
+    if invalid.any():
+        raise ValueError("triangle_vintage_date must contain valid dates.")
+
+    data = regressors.loc[has_vintage, ["date", "value"]].copy()
+    data[column] = vintage_dates.loc[has_vintage].to_numpy()
+    data["date"] = pd.to_datetime(data["date"])
+
+    if frequency == "M":
+        periods = data["date"].dt.to_period("M")
+    elif frequency == "Q":
+        periods = data["date"].dt.to_period("Q")
+    else:
+        raise ValueError("frequency must be 'M' or 'Q'.")
+
+    data["_period"] = periods
+    edges: dict[pd.Timestamp, pd.Period] = {}
+    for vintage, group in data.groupby(column, sort=True):
+        finite_rows = group.loc[np.isfinite(group["value"].to_numpy(dtype=float))]
+        if not finite_rows.empty:
+            edges[pd.Timestamp(vintage)] = finite_rows["_period"].max()
+
+    if not edges:
+        return data.loc[:, ["date", "value"]].iloc[0:0]
+
+    if target_date is None:
+        selected_vintage = max(edges)
+    else:
+        latest_edge = max(edges.values())
+        if frequency == "M":
+            month_within_quarter = ((latest_edge.month - 1) % 3) + 1
+            quarter_start = (
+                pd.Timestamp(target_date).to_period("Q").asfreq("M", how="start")
+            )
+            anchor = quarter_start + month_within_quarter - 1
+        else:
+            anchor = min(pd.Timestamp(target_date).to_period("Q"), latest_edge)
+
+        candidates = [
+            (edge, vintage) for vintage, edge in edges.items() if edge <= anchor
+        ]
+        if not candidates:
+            return data.loc[:, ["date", "value"]].iloc[0:0]
+        _, selected_vintage = max(candidates)
+
+    snapshot = data.loc[data[column] == selected_vintage, ["date", "value"]]
+    return snapshot.sort_values("date").reset_index(drop=True)
 
 
 def _build_ar_lag_matrix(y: np.ndarray, n_ar_lags: int) -> np.ndarray:

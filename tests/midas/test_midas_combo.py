@@ -1271,3 +1271,52 @@ def test_refit_clears_previous_forecasts():
     assert model.forecasts_df_.empty
     assert model.fits_and_forecasts_df_.empty
     assert not old_forecast.empty
+
+
+def test_triangle_vintages_flow_through_all_combo_model_types():
+    target, regressors, _ = sample_combo_data(
+        n_quarters=24,
+        n_lags=4,
+        seed=17,
+        monthly_vars=["m", "m_multi"],
+        quarterly_vars=["q"],
+        outlier_date=None,
+    )
+    snapshots = []
+    for _, variable_data in regressors.groupby("variable"):
+        variable_data = variable_data.sort_values("date")
+        for vintage in variable_data["date"].drop_duplicates():
+            snapshot = variable_data.loc[variable_data["date"] <= vintage].copy()
+            snapshot["triangle_vintage_date"] = vintage
+            snapshots.append(snapshot)
+    triangular_regressors = pd.concat(snapshots, ignore_index=True)
+
+    combo = ComboSpec(
+        name="all_models",
+        sources=[
+            MidasSpec(
+                variable="m",
+                method="unrestricted",
+                n_lags=2,
+                estimator="ols",
+            ),
+            OLSSpec(variable="q", n_lags=2),
+            MultiMidasSpec(
+                name="multi",
+                variables=["m_multi"],
+                method="unrestricted",
+                n_lags=2,
+                estimator="ols",
+            ),
+        ],
+        method="average",
+    )
+    model = MidasCombo(combo_specs=combo, horizons=1)
+
+    model.fit(target, triangular_regressors)
+    forecasts = model.forecast()
+
+    for name in ("m", "q", "multi", "all_models"):
+        forecast = forecasts.loc[forecasts["spec"] == name, "value"]
+        assert len(forecast) == 1
+        assert np.isfinite(forecast.iloc[0])

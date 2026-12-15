@@ -45,7 +45,7 @@ from .multi_midas import FittedMultiMidas, MultiMIDAS
 from .ols import OLS, FittedOLS
 from .plots.midas_combo import _ComboPlots
 from .specs import ComboSpec, MidasSpec, MultiMidasSpec, OLSSpec, VariableSpec
-from .utils import _build_lag_matrix
+from .utils import _build_lag_matrix, _triangle_vintage_snapshot
 
 __all__ = ["MidasCombo"]
 
@@ -192,7 +192,12 @@ class MidasCombo(_ComboPlots):
             indicators must use ``frequency="ME"`` (monthly); OLS indicators
             must use ``frequency="QE"`` (quarterly); each ``variable`` must
             carry a single frequency. Trailing NaNs (ragged edge) in
-            ``value`` are allowed.
+            ``value`` are allowed. An optional ``triangle_vintage_date``
+            column labels vintage snapshots for triangular regressors. Keep
+            ``date`` as the observation date; populate the vintage column on
+            every row for triangular variables and leave it blank otherwise.
+            Each target row uses the vintage whose latest finite observation
+            aligns with that target quarter.
 
         Returns
         -------
@@ -349,13 +354,14 @@ class MidasCombo(_ComboPlots):
         forecast_shifts: dict[str, list[int | None]] = {}
         model_shifts: dict[str, list[int]] = {}
         for name, variables in self.leaf_variables_.items():
-            latest_period = self._latest_period(variables)
             required: list[int | None] = []
             for step in range(self.horizons):
+                target_period = last_target_period + step + 1
+                target_date = target_period.end_time.normalize()
+                latest_period = self._latest_period(variables, target_date=target_date)
                 if latest_period is None:
                     required.append(None)
                     continue
-                target_period = last_target_period + step + 1
                 shift = target_period.ordinal - latest_period.ordinal
                 required.append(shift)
             forecast_shifts[name] = required
@@ -371,12 +377,21 @@ class MidasCombo(_ComboPlots):
         self,
         variables: list[str],
         regressors: pd.DataFrame | None = None,
+        target_date: pd.Timestamp | None = None,
     ) -> pd.Period | None:
         """Return the latest finite quarter shared by the given variables."""
         source = regressors if regressors is not None else self.regressors_
         latest_dates = []
         for variable in variables:
             data = source.loc[source["variable"] == variable]
+            if data.empty:
+                continue
+            frequency = "M" if str(data["frequency"].iloc[0]).upper() == "ME" else "Q"
+            snapshot = _triangle_vintage_snapshot(
+                data, target_date, frequency=frequency
+            )
+            if snapshot is not None:
+                data = snapshot
             finite_dates = data.loc[np.isfinite(data["value"]), "date"]
             if len(finite_dates):
                 latest_dates.append(pd.Timestamp(finite_dates.max()))
@@ -391,7 +406,9 @@ class MidasCombo(_ComboPlots):
         regressors: pd.DataFrame | None = None,
     ) -> int | None:
         """Return a leaf's direct shift for a common target date."""
-        latest_period = self._latest_period(self.leaf_variables_[name], regressors)
+        latest_period = self._latest_period(
+            self.leaf_variables_[name], regressors, target_date=forecast_date
+        )
         if latest_period is None:
             return None
         return (
@@ -435,10 +452,15 @@ class MidasCombo(_ComboPlots):
             **getattr(self, "ols_instances_", {}),
         }
         for variable, mdl in single_instances.items():
-            reg = source.loc[
-                source["variable"] == variable,
-                ["date", "value"],
-            ].sort_values("date")
+            reg_data = source.loc[source["variable"] == variable]
+            reg = _triangle_vintage_snapshot(
+                reg_data,
+                forecast_date,
+                frequency="M" if isinstance(mdl, MIDAS) else "Q",
+            )
+            if reg is None:
+                reg = reg_data[["date", "value"]]
+            reg = reg.sort_values("date")
             shift = self._leaf_shift(variable, forecast_date, source)
             if shift is None or shift not in mdl.fits_:
                 out[variable] = np.nan
@@ -465,11 +487,21 @@ class MidasCombo(_ComboPlots):
         # Multi-variable models (MultiMIDAS)
         for name, mdl in getattr(self, "multi_midas_instances_", {}).items():
             # MultiMIDAS.forecast() expects all variables in one DF
-            var_names = [s.variable for s in mdl.specs]
-            reg = source.loc[
-                source["variable"].isin(var_names),
-                ["date", "variable", "value"],
-            ].sort_values(["variable", "date"])
+            reg_parts = []
+            for variable_spec in mdl.specs:
+                var_data = source.loc[source["variable"] == variable_spec.variable]
+                var_reg = _triangle_vintage_snapshot(
+                    var_data,
+                    forecast_date,
+                    frequency="M" if variable_spec.frequency == "ME" else "Q",
+                )
+                if var_reg is None:
+                    var_reg = var_data[["date", "value"]].copy()
+                var_reg["variable"] = variable_spec.variable
+                reg_parts.append(var_reg)
+            reg = pd.concat(reg_parts, ignore_index=True).sort_values(
+                ["variable", "date"]
+            )
             shift = self._leaf_shift(name, forecast_date, source)
             if shift is None or shift not in mdl.fits_:
                 out[name] = np.nan
@@ -755,23 +787,37 @@ class MidasCombo(_ComboPlots):
         src = regressors if regressors is not None else self.regressors_
         if name in getattr(self, "midas_instances_", {}):
             mdl = self.midas_instances_[name]
-            reg = src.loc[src["variable"] == name, ["date", "value"]].sort_values(
-                "date"
-            )
+            reg_data = src.loc[src["variable"] == name]
+            reg = _triangle_vintage_snapshot(reg_data, forecast_date, frequency="M")
+            if reg is None:
+                reg = reg_data[["date", "value"]]
+            reg = reg.sort_values("date")
             decomp = mdl.forecast_decomp(reg, regressor_name=name)
         elif name in getattr(self, "ols_instances_", {}):
             mdl = self.ols_instances_[name]
-            reg = src.loc[src["variable"] == name, ["date", "value"]].sort_values(
-                "date"
-            )
+            reg_data = src.loc[src["variable"] == name]
+            reg = _triangle_vintage_snapshot(reg_data, forecast_date, frequency="Q")
+            if reg is None:
+                reg = reg_data[["date", "value"]]
+            reg = reg.sort_values("date")
             decomp = mdl.forecast_decomp(reg, regressor_name=name)
         elif name in getattr(self, "multi_midas_instances_", {}):
             mdl = self.multi_midas_instances_[name]
-            var_names = [s.variable for s in mdl.specs]
-            reg = src.loc[
-                src["variable"].isin(var_names),
-                ["date", "variable", "value"],
-            ].sort_values(["variable", "date"])
+            reg_parts = []
+            for variable_spec in mdl.specs:
+                var_data = src.loc[src["variable"] == variable_spec.variable]
+                var_reg = _triangle_vintage_snapshot(
+                    var_data,
+                    forecast_date,
+                    frequency="M" if variable_spec.frequency == "ME" else "Q",
+                )
+                if var_reg is None:
+                    var_reg = var_data[["date", "value"]].copy()
+                var_reg["variable"] = variable_spec.variable
+                reg_parts.append(var_reg)
+            reg = pd.concat(reg_parts, ignore_index=True).sort_values(
+                ["variable", "date"]
+            )
             decomp = mdl.forecast_decomp(reg)
         else:
             return []
@@ -915,6 +961,10 @@ class MidasCombo(_ComboPlots):
                 {"date": self.target_.index, "value": self.target_.to_numpy()}
             )
             regressor_df = var_data[["date", "value"]].copy()
+            if "triangle_vintage_date" in var_data.columns:
+                regressor_df["triangle_vintage_date"] = var_data[
+                    "triangle_vintage_date"
+                ].to_numpy()
 
             model = MIDAS(
                 method=spec.method,
@@ -981,9 +1031,12 @@ class MidasCombo(_ComboPlots):
         for spec in self.ols_specs:
             shifts = self.leaf_model_shifts_[spec.variable]
             regressor_df = self.regressors_.loc[
-                self.regressors_["variable"] == spec.variable,
-                ["date", "value"],
+                self.regressors_["variable"] == spec.variable
             ].sort_values("date")
+            regressor_columns = ["date", "value"]
+            if "triangle_vintage_date" in regressor_df.columns:
+                regressor_columns.append("triangle_vintage_date")
+            regressor_df = regressor_df[regressor_columns]
 
             model = OLS(
                 n_lags=spec.n_lags,
@@ -1053,7 +1106,12 @@ class MidasCombo(_ComboPlots):
             ]
             regressor_df = self.regressors_.loc[
                 self.regressors_["variable"].isin(var_names),
-                ["date", "variable", "value"],
+                ["date", "variable", "value"]
+                + (
+                    ["triangle_vintage_date"]
+                    if "triangle_vintage_date" in self.regressors_.columns
+                    else []
+                ),
             ].sort_values(["variable", "date"])
 
             model = MultiMIDAS(
@@ -1218,6 +1276,37 @@ def _validate_pipeline_inputs(
         missing = required - set(df.columns)
         if missing:
             raise ValueError(f"{name} DataFrame missing columns: {missing}")
+
+    if "triangle_vintage_date" in regressors.columns:
+        has_vintage = regressors["triangle_vintage_date"].notna()
+        blank_vintages = (
+            regressors["triangle_vintage_date"]
+            .astype("string")
+            .str.strip()
+            .eq("")
+            .fillna(False)
+        )
+        has_vintage &= ~blank_vintages
+        vintage_dates = pd.to_datetime(
+            regressors["triangle_vintage_date"].where(has_vintage), errors="coerce"
+        )
+        invalid_vintages = has_vintage & vintage_dates.isna()
+        if invalid_vintages.any():
+            raise ValueError("triangle_vintage_date must contain valid dates.")
+        for variable, data in regressors.groupby("variable"):
+            variable_has_vintage = data["triangle_vintage_date"].notna()
+            variable_has_vintage &= ~(
+                data["triangle_vintage_date"]
+                .astype("string")
+                .str.strip()
+                .eq("")
+                .fillna(False)
+            )
+            if variable_has_vintage.any() and not variable_has_vintage.all():
+                raise ValueError(
+                    f"triangle_vintage_date must be populated for every row of "
+                    f"triangular variable '{variable}'."
+                )
 
     if not all(f.upper() == "QE" for f in target["frequency"].unique()):
         raise ValueError("target frequency must be 'QE'")

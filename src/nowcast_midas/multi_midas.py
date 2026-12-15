@@ -24,6 +24,7 @@ from .utils import (
     _forecast_ar_lags,
     _require_fit_observations,
     _shifted_fit_rows,
+    _triangle_vintage_snapshot,
     _validate_shifts,
 )
 
@@ -64,9 +65,22 @@ def _forecast_context(
 
     for spec in specs:
         data = regressors.loc[
-            regressors["variable"] == spec.variable, ["date", "value"]
+            regressors["variable"] == spec.variable,
+            ["date", "value"]
+            + (
+                ["triangle_vintage_date"]
+                if "triangle_vintage_date" in regressors.columns
+                else []
+            ),
         ].copy()
         data["date"] = pd.to_datetime(data["date"])
+        triangle_snapshot = _triangle_vintage_snapshot(
+            data,
+            None,
+            frequency="M" if spec.frequency == "ME" else "Q",
+        )
+        if triangle_snapshot is not None:
+            data = triangle_snapshot
         data = data.sort_values("date")
         data_by_variable[spec.variable] = data
         latest = _latest_finite_date(data)
@@ -238,7 +252,8 @@ class MultiMIDAS:
         regressors : pd.DataFrame
             High-frequency regressors.  Must contain at least ``date``,
             ``variable``, and ``value`` columns.  Rows are filtered per
-            variable name to build each regressor's lag matrix.
+            variable name to build each regressor's lag matrix. An optional
+            ``triangle_vintage_date`` column labels vintage snapshots.
 
         Returns
         -------
@@ -272,7 +287,13 @@ class MultiMIDAS:
         X_list: list[np.ndarray] = []
         for spec in self.monthly_specs:
             var_data = regressors.loc[
-                regressors["variable"] == spec.variable, ["date", "value"]
+                regressors["variable"] == spec.variable,
+                ["date", "value"]
+                + (
+                    ["triangle_vintage_date"]
+                    if "triangle_vintage_date" in regressors.columns
+                    else []
+                ),
             ].sort_values("date")
             if var_data.empty:
                 raise ValueError(f"Variable '{spec.variable}' not found in regressors.")
@@ -284,7 +305,13 @@ class MultiMIDAS:
         Z_list: list[np.ndarray] = []
         for spec in self.quarterly_specs:
             var_data = regressors.loc[
-                regressors["variable"] == spec.variable, ["date", "value"]
+                regressors["variable"] == spec.variable,
+                ["date", "value"]
+                + (
+                    ["triangle_vintage_date"]
+                    if "triangle_vintage_date" in regressors.columns
+                    else []
+                ),
             ].sort_values("date")
             if var_data.empty:
                 raise ValueError(f"Variable '{spec.variable}' not found in regressors.")

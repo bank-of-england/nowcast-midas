@@ -1,17 +1,89 @@
-"""Direct tests for the sample-data generators in :mod:`nowcast_midas.utils`.
+"""Direct tests for data and lag-matrix helpers in :mod:`nowcast_midas.utils`.
 
 `~nowcast_midas.utils.sample_data` and
 `~nowcast_midas.utils.sample_combo_data` underpin most of the test
-suite but were never checked in their own right.  These tests pin down
-their output schema, seed reproducibility, shift validation and the
-optional target outlier.
+suite. These tests pin down their output schema, seed reproducibility,
+shift validation, triangular lag construction, and optional target outlier.
 """
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from nowcast_midas.utils import sample_combo_data, sample_data
+from nowcast_midas.utils import (
+    _build_lag_matrix,
+    _build_quarterly_lag_matrix,
+    sample_combo_data,
+    sample_data,
+)
+
+
+def test_monthly_triangle_lag_matrix_uses_target_aligned_vintages():
+    vintages = [
+        (pd.Timestamp("2024-08-31"), 100),
+        (pd.Timestamp("2024-11-30"), 200),
+        (pd.Timestamp("2025-02-28"), 300),
+    ]
+    rows = []
+    for vintage, offset in vintages:
+        for index, date in enumerate(pd.date_range("2024-01-31", vintage, freq="ME")):
+            rows.append(
+                {
+                    "date": date,
+                    "value": offset + index,
+                    "triangle_vintage_date": vintage,
+                }
+            )
+    regressors = pd.DataFrame(rows)
+
+    matrix = _build_lag_matrix(
+        [pd.Timestamp("2024-12-31"), pd.Timestamp("2025-03-31")],
+        regressors,
+        n_lags=3,
+    )
+
+    np.testing.assert_array_equal(matrix, [[210, 209, 208], [313, 312, 311]])
+
+
+def test_quarterly_triangle_lag_matrix_steps_back_by_quarter():
+    vintages = [
+        (pd.Timestamp("2024-06-30"), 100),
+        (pd.Timestamp("2024-09-30"), 200),
+    ]
+    rows = []
+    for vintage, offset in vintages:
+        for index, date in enumerate(pd.date_range("2023-03-31", vintage, freq="QE")):
+            rows.append(
+                {
+                    "date": date,
+                    "value": offset + index,
+                    "triangle_vintage_date": vintage,
+                }
+            )
+    regressors = pd.DataFrame(rows)
+
+    matrix = _build_quarterly_lag_matrix(
+        [pd.Timestamp("2024-06-30"), pd.Timestamp("2024-09-30")],
+        regressors,
+        n_lags=2,
+    )
+
+    np.testing.assert_array_equal(matrix, [[105, 104], [206, 205]])
+
+
+def test_blank_triangle_vintage_dates_keep_standard_lag_behavior():
+    regressors = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-31", periods=3, freq="ME"),
+            "value": [1.0, 2.0, 3.0],
+            "triangle_vintage_date": ["", None, ""],
+        }
+    )
+
+    matrix = _build_lag_matrix(pd.Timestamp("2024-03-31"), regressors, n_lags=2)
+
+    np.testing.assert_array_equal(matrix, [[3.0, 2.0]])
+
 
 # --------------------------------------------------------------------------- #
 #  sample_data                                                                #
