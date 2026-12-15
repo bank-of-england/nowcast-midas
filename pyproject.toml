@@ -44,6 +44,7 @@ dev = [
     "pydoclint",
     "ruff",
     "pytest",
+    "pytest-cov>=6.3",
 ]
 
 realtime = [
@@ -77,6 +78,9 @@ exclude = [
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # Ignore unused imports in __init__.py files
+
+[tool.pydoclint]
+exclude = '(^|[\\/])(\.git|\.tox|\.venv|venv|\.cache|build|dist|site|__pycache__)([\\/]|$)'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
